@@ -1,0 +1,178 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"io"
+	"mime/multipart"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+func TestJobLifecycle(t *testing.T) {
+	var videoSubmissions atomic.Int32
+	var videoDeletes atomic.Int32
+	png := []byte("\x89PNG\r\n\x1a\nfixture")
+	tela := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method + " " + r.URL.Path {
+		case "POST /v1/videos":
+			videoSubmissions.Add(1)
+			var params struct {
+				Refs []string `json:"refs"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&params); err != nil || len(params.Refs) != 2 {
+				t.Errorf("expected two ordered Tela references: %+v (%v)", params, err)
+				w.WriteHeader(400)
+				return
+			}
+			for i, expected := range []string{"upload bytes", "download bytes"} {
+				got, err := os.ReadFile(params.Refs[i])
+				if string(got) != expected || err != nil {
+					t.Errorf("reference %d = %q (%v)", i, got, err)
+				}
+			}
+			respond(w, 202, map[string]string{"id": "vid_test"})
+		case "GET /v1/videos/vid_test":
+			respond(w, 200, map[string]string{"status": "completed"})
+		case "GET /v1/videos/vid_test/content":
+			_, _ = io.WriteString(w, "MP4 fixture")
+		case "DELETE /v1/videos/vid_test":
+			videoDeletes.Add(1)
+			w.WriteHeader(204)
+		case "POST /v1/images/generations", "POST /v1/images/edits":
+			var params struct {
+				Refs           []string `json:"refs"`
+				ResponseFormat string   `json:"response_format"`
+				Model          string   `json:"model"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&params); err != nil ||
+				(strings.HasSuffix(r.URL.Path, "/edits") != (len(params.Refs) == 1)) ||
+				params.ResponseFormat != "b64_json" || params.Model != "image-model.safetensors" {
+				t.Errorf("invalid image request at %s: %+v (%v)", r.URL.Path, params, err)
+			}
+			respond(w, 200, map[string]any{"data": []map[string][]byte{{"b64_json": png}}})
+		default:
+			t.Errorf("unexpected Tela request: %s %s", r.Method, r.URL.Path)
+			w.WriteHeader(404)
+		}
+	}))
+	defer tela.Close()
+
+	done := make(chan string, 10)
+	outbound := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "" {
+			t.Error("outbound request contained the inbound token")
+		}
+		switch r.Method + " " + r.URL.Path {
+		case "POST /callback":
+			var data map[string]string
+			if err := json.NewDecoder(r.Body).Decode(&data); err != nil || len(data) != 1 || data["job_id"] == "" {
+				t.Errorf("invalid callback: %+v (%v)", data, err)
+			}
+			done <- data["job_id"]
+			w.WriteHeader(204)
+		case "GET /guide.mp4":
+			_, _ = io.WriteString(w, "download bytes")
+		default:
+			w.WriteHeader(404)
+		}
+	}))
+	defer outbound.Close()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	s, err := newService(ctx, t.TempDir(), "secret", tela.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler := s.routes()
+	request := func(method, path, contentType, body, token string, status int) *httptest.ResponseRecorder {
+		t.Helper()
+		req := httptest.NewRequest(method, path, strings.NewReader(body))
+		req.Header.Set("Authorization", token)
+		req.Header.Set("Content-Type", contentType)
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, req)
+		if w.Code != status {
+			t.Fatalf("%s %s returned %d, want %d: %s", method, path, w.Code, status, w.Body)
+		}
+		return w
+	}
+	const key = "Bearer secret"
+	request("GET", "/jobs/missing", "", "", "", 401)
+
+	var upload bytes.Buffer
+	multipartWriter := multipart.NewWriter(&upload)
+	part, err := multipartWriter.CreateFormFile("file", "guide.png")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = io.WriteString(part, "upload bytes")
+	if err := multipartWriter.Close(); err != nil {
+		t.Fatal(err)
+	}
+	uploaded := request("POST", "/files", multipartWriter.FormDataContentType(), upload.String(), key, 201)
+	var file map[string]string
+	if err := json.Unmarshal(uploaded.Body.Bytes(), &file); err != nil {
+		t.Fatal(err)
+	}
+
+	makeJob := func(id, kind string, inputs []string) string {
+		body, err := json.Marshal(map[string]any{
+			"job_id": id, "type": kind, "callback_url": outbound.URL + "/callback",
+			"inputs": inputs, "params": map[string]string{"prompt": "Test", "model": "image-model.safetensors"},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(body)
+	}
+	// The real outbound transport must reject a private download before submission.
+	request("POST", "/jobs", "application/json", makeJob("blocked", "", []string{outbound.URL + "/guide.mp4"}), key, 422)
+	s.download, s.callback = outbound.Client(), outbound.Client()
+
+	for _, tc := range []struct {
+		id, kind, mime, artifact string
+		inputs                   []string
+	}{
+		{"video", "", "video/mp4", "MP4 fixture", []string{file["file_id"], outbound.URL + "/guide.mp4"}},
+		{"image", "image", "image/png", string(png), nil},
+		{"image_edit", "image", "image/png", string(png), []string{file["file_id"]}},
+	} {
+		jobBody := makeJob(tc.id, tc.kind, tc.inputs)
+		jobPath := "/jobs/" + tc.id
+		request("POST", "/jobs", "application/json", jobBody, key, 202)
+		request("POST", "/jobs", "application/json", jobBody, key, 200)
+		select {
+		case id := <-done:
+			if id != tc.id {
+				t.Fatalf("callback for %q, want %q", id, tc.id)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatalf("no callback for %s", tc.id)
+		}
+
+		state := request("GET", jobPath, "", "", key, 200)
+		var view jobView
+		if err := json.Unmarshal(state.Body.Bytes(), &view); err != nil || view.Status != "completed" || view.Artifact != jobPath+"/artifact" {
+			t.Fatalf("invalid completed job: %+v (%v)", view, err)
+		}
+		artifact := request("GET", view.Artifact, "", "", key, 200)
+		if artifact.Body.String() != tc.artifact || artifact.Header().Get("Content-Type") != tc.mime {
+			t.Fatalf("wrong %s artifact: %v", tc.id, artifact.Header())
+		}
+		request("DELETE", jobPath, "", "", key, 204)
+		request("DELETE", jobPath, "", "", key, 204)
+		request("GET", jobPath, "", "", key, 404)
+	}
+	request("DELETE", "/files/"+file["file_id"], "", "", key, 204)
+	if videoSubmissions.Load() != 1 || videoDeletes.Load() != 1 {
+		t.Fatalf("expected one video submission and deletion; got %d and %d", videoSubmissions.Load(), videoDeletes.Load())
+	}
+}

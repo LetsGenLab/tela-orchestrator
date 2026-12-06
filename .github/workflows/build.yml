@@ -1,0 +1,27 @@
+name: Build Linux x64
+
+on: [push, pull_request, workflow_dispatch]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+          cache: false
+      - run: go test ./...
+      - run: go build -trimpath -o dist/tela-orchestrator-linux-amd64 .
+        env:
+          CGO_ENABLED: '0'
+          GOOS: linux
+          GOARCH: amd64
+      - uses: actions/upload-artifact@v6
+        with:
+          name: tela-orchestrator-linux-amd64
+          path: dist/tela-orchestrator-linux-amd64
+          if-no-files-found: error
