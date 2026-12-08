@@ -9,11 +9,75 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 )
+
+func TestHealth(t *testing.T) {
+	const body = `{"status":"warming_up"}`
+	tela := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.RequestURI() != "/health" || r.Header.Get("Authorization") != "" {
+			t.Errorf("unexpected Tela health request: %s %s", r.Method, r.URL.RequestURI())
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusServiceUnavailable)
+		_, _ = io.WriteString(w, body)
+	}))
+	t.Cleanup(tela.Close)
+	s, err := newService(context.Background(), t.TempDir(), "secret", tela.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler := s.routes()
+	for _, tc := range []struct {
+		method, path, token, body string
+		status                    int
+	}{
+		{"GET", "/health", "", body, http.StatusServiceUnavailable},
+		{"GET", "/health?ignored=1", "Bearer invalid", body, http.StatusServiceUnavailable},
+		{"HEAD", "/health", "", "", http.StatusServiceUnavailable},
+		{"POST", "/health", "", "", http.StatusUnauthorized},
+		{"GET", "/jobs/missing", "", "", http.StatusUnauthorized},
+	} {
+		req := httptest.NewRequest(tc.method, tc.path, nil)
+		req.Header.Set("Authorization", tc.token)
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, req)
+		if w.Code != tc.status || tc.status == http.StatusServiceUnavailable &&
+			(w.Body.String() != tc.body || w.Header().Get("Content-Type") != "application/json") {
+			t.Errorf("%s %s returned %d %q", tc.method, tc.path, w.Code, w.Body)
+		}
+	}
+	tela.Close()
+	w := httptest.NewRecorder()
+	handler.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/health", nil))
+	if w.Code != http.StatusBadGateway {
+		t.Errorf("health with Tela offline returned %d", w.Code)
+	}
+}
+
+func TestWorkspaceLockIsExclusive(t *testing.T) {
+	path := filepath.Join(t.TempDir(), ".lock")
+	first, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer first.Close()
+	if err := tryLockWorkspace(first); err != nil {
+		t.Fatal(err)
+	}
+	second, err := os.OpenFile(path, os.O_RDWR, 0600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer second.Close()
+	if err := tryLockWorkspace(second); err == nil {
+		t.Fatal("a second handle acquired the workspace lock")
+	}
+}
 
 func TestJobLifecycle(t *testing.T) {
 	var videoSubmissions atomic.Int32

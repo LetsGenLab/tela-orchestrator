@@ -8,6 +8,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"log"
 	"net"
 	"net/http"
@@ -68,7 +69,7 @@ func run() error {
 		return err
 	}
 	defer lock.Close()
-	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+	if err := tryLockWorkspace(lock); err != nil {
 		return fmt.Errorf("lock workspace: %w", err)
 	}
 
@@ -125,6 +126,10 @@ func (s *service) routes() http.Handler {
 	mux.HandleFunc("GET /jobs/{id}/artifact", s.getArtifact)
 	mux.HandleFunc("DELETE /jobs/{id}", s.deleteJob)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/health" && (r.Method == http.MethodGet || r.Method == http.MethodHead) {
+			s.health(w, r)
+			return
+		}
 		token := sha256.Sum256([]byte(r.Header.Get("Authorization")))
 		if subtle.ConstantTimeCompare(token[:], s.key[:]) != 1 {
 			w.Header().Set("WWW-Authenticate", "Bearer")
@@ -133,6 +138,24 @@ func (s *service) routes() http.Handler {
 		}
 		mux.ServeHTTP(w, r)
 	})
+}
+
+func (s *service) health(w http.ResponseWriter, r *http.Request) {
+	ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
+	defer cancel()
+	resp, err := s.telaHTTP(ctx, http.MethodGet, "/health", nil)
+	if err != nil {
+		fail(w, http.StatusBadGateway, "Tela health check failed")
+		return
+	}
+	defer resp.Body.Close()
+	if contentType := resp.Header.Get("Content-Type"); contentType != "" {
+		w.Header().Set("Content-Type", contentType)
+	}
+	w.WriteHeader(resp.StatusCode)
+	if r.Method != http.MethodHead {
+		_, _ = io.Copy(w, resp.Body)
+	}
 }
 
 func respond(w http.ResponseWriter, status int, payload any) {

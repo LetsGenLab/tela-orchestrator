@@ -1,4 +1,4 @@
-name: Build Linux x64
+name: Build Linux and Windows x64
 
 on:
   push:
@@ -12,7 +12,16 @@ permissions:
 
 jobs:
   build:
-    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        include:
+          - runner: ubuntu-latest
+            goos: linux
+            asset: tela-orchestrator-linux-amd64
+          - runner: windows-latest
+            goos: windows
+            asset: tela-orchestrator-windows-amd64.exe
+    runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-go@v6
@@ -20,15 +29,15 @@ jobs:
           go-version-file: go.mod
           cache: false
       - run: go test ./...
-      - run: go build -trimpath -o dist/tela-orchestrator-linux-amd64 .
+      - run: go build -trimpath -o dist/${{ matrix.asset }} .
         env:
           CGO_ENABLED: '0'
-          GOOS: linux
+          GOOS: ${{ matrix.goos }}
           GOARCH: amd64
       - uses: actions/upload-artifact@v6
         with:
-          name: tela-orchestrator-linux-amd64
-          path: dist/tela-orchestrator-linux-amd64
+          name: ${{ matrix.asset }}
+          path: dist/${{ matrix.asset }}
           if-no-files-found: error
 
   release:
@@ -40,8 +49,9 @@ jobs:
     steps:
       - uses: actions/download-artifact@v7
         with:
-          name: tela-orchestrator-linux-amd64
+          pattern: tela-orchestrator-*
           path: dist
+          merge-multiple: true
       - name: Publish GitHub Release
         working-directory: dist
         env:
@@ -49,6 +59,6 @@ jobs:
           GH_REPO: ${{ github.repository }}
           RELEASE_TAG: ${{ github.ref_name }}
         run: |
-          sha256sum tela-orchestrator-linux-amd64 > SHA256SUMS.txt
+          sha256sum tela-orchestrator-linux-amd64 tela-orchestrator-windows-amd64.exe > SHA256SUMS.txt
           gh release create "$RELEASE_TAG" --verify-tag --generate-notes \
-            tela-orchestrator-linux-amd64 SHA256SUMS.txt
+            tela-orchestrator-linux-amd64 tela-orchestrator-windows-amd64.exe SHA256SUMS.txt

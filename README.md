@@ -4,27 +4,36 @@ Tela Orchestrator is a thin Go HTTP server in front of a local [Tela](https://gi
 
 ## Run
 
-Start Tela on `127.0.0.1:8765`. Download the Linux x86-64 (`linux/amd64`) binary and its checksum from the latest GitHub Release, then run:
+Start Tela on `127.0.0.1:8765`. On Linux x64, run:
 
 ```sh
 curl -fLO https://github.com/LetsGenLab/tela-orchestrator/releases/latest/download/tela-orchestrator-linux-amd64
 curl -fLO https://github.com/LetsGenLab/tela-orchestrator/releases/latest/download/SHA256SUMS.txt
-sha256sum -c SHA256SUMS.txt
+sha256sum -c --ignore-missing SHA256SUMS.txt
 chmod +x ./tela-orchestrator-linux-amd64
 export TELA_ORCHESTRATOR_KEY='replace-with-a-random-secret'
 ./tela-orchestrator-linux-amd64
 ```
 
+On Windows x64, download `tela-orchestrator-windows-amd64.exe` from the [GitHub Releases](https://github.com/LetsGenLab/tela-orchestrator/releases/latest) and run it from PowerShell.
+
+```powershell
+$env:TELA_ORCHESTRATOR_KEY = 'replace-with-a-random-secret'
+.\tela-orchestrator-windows-amd64.exe
+```
+
 | Environment variable | Purpose |
 | --- | --- |
-| `TELA_ORCHESTRATOR_KEY` | Required Bearer token for every API route |
+| `TELA_ORCHESTRATOR_KEY` | Required at startup and for file and job API requests |
 | `TELA_ORCHESTRATOR_WORKSPACE` | Directory for uploads, job state, and artifacts. Defaults to `.tela-orcehstrator/` relative to the working directory. |
 
 The service listens on `127.0.0.1:8080` by default. Use `-listen` to change the address and `-tela-port` to change Tela's local port. Both processes need access to the same workspace paths. Use HTTPS at the reverse proxy for remote callers.
 
+For one-click GPU setup on Vast.ai, see the [Vast provisioning guide](scripts/README.md).
+
 ## HTTP API
 
-Send `Authorization: Bearer <key>` with each request.
+`GET /health` relays the local Tela health status and response body without a Bearer token. Orchestrator returns HTTP `502` if it cannot reach Tela. Send `Authorization: Bearer <key>` for the file and job routes.
 
 | Request | Result |
 | --- | --- |
@@ -68,4 +77,4 @@ go test ./...
 CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -o tela-orchestrator-linux-amd64 .
 ```
 
-GitHub Actions runs tests and uploads the Linux x64 build artifact on branch pushes and pull requests. Pushing a `vMAJOR.MINOR.PATCH` tag also publishes the binary and `SHA256SUMS.txt` to GitHub Releases after the build passes.
+GitHub Actions tests Linux and Windows and uploads x64 build artifacts on branch pushes and pull requests. Pushing a `vMAJOR.MINOR.PATCH` tag also publishes both binaries and `SHA256SUMS.txt` to GitHub Releases after the builds pass.
