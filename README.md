@@ -4,9 +4,12 @@ Tela Orchestrator is a thin Go HTTP server in front of a local [Tela](https://gi
 
 ## Run
 
-Start Tela on `127.0.0.1:8765`. Download the Linux x86-64 (`linux/amd64`) artifact from GitHub Actions, then run:
+Start Tela on `127.0.0.1:8765`. Download the Linux x86-64 (`linux/amd64`) binary and its checksum from the latest GitHub Release, then run:
 
 ```sh
+curl -fLO https://github.com/LetsGenLab/tela-orchestrator/releases/latest/download/tela-orchestrator-linux-amd64
+curl -fLO https://github.com/LetsGenLab/tela-orchestrator/releases/latest/download/SHA256SUMS.txt
+sha256sum -c SHA256SUMS.txt
 chmod +x ./tela-orchestrator-linux-amd64
 export TELA_ORCHESTRATOR_KEY='replace-with-a-random-secret'
 ./tela-orchestrator-linux-amd64
@@ -65,4 +68,4 @@ go test ./...
 CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -o tela-orchestrator-linux-amd64 .
 ```
 
-GitHub Actions runs the tests and uploads the Linux x64 binary on pushes and pull requests.
+GitHub Actions runs tests and uploads the Linux x64 build artifact on branch pushes and pull requests. Pushing a `vMAJOR.MINOR.PATCH` tag also publishes the binary and `SHA256SUMS.txt` to GitHub Releases after the build passes.

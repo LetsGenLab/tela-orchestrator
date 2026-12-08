@@ -1,6 +1,11 @@
 name: Build Linux x64
 
-on: [push, pull_request, workflow_dispatch]
+on:
+  push:
+    branches: ['**']
+    tags: ['v[0-9]+.[0-9]+.[0-9]+']
+  pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -25,3 +30,25 @@ jobs:
           name: tela-orchestrator-linux-amd64
           path: dist/tela-orchestrator-linux-amd64
           if-no-files-found: error
+
+  release:
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          name: tela-orchestrator-linux-amd64
+          path: dist
+      - name: Publish GitHub Release
+        working-directory: dist
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          sha256sum tela-orchestrator-linux-amd64 > SHA256SUMS.txt
+          gh release create "$RELEASE_TAG" --verify-tag --generate-notes \
+            tela-orchestrator-linux-amd64 SHA256SUMS.txt
