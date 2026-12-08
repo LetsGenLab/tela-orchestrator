@@ -285,3 +285,42 @@ func TestNotifyRetriesPendingAcknowledgement(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestCallbackRetryLimitSurvivesRestart(t *testing.T) {
+	root := t.TempDir()
+	var requests atomic.Int32
+	cancels := make(chan context.CancelFunc, 1)
+	receiver := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		w.WriteHeader(http.StatusServiceUnavailable)
+		(<-cancels)()
+	}))
+	t.Cleanup(receiver.Close)
+	j := job{jobView: jobView{ID: "video", Status: "failed"}, Generation: "original", Callback: receiver.URL}
+	// Interrupt each watcher after delivery so its next attempt runs in a new service.
+	for attempt := 0; attempt <= 4; attempt++ {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		t.Cleanup(cancel)
+		s, err := newService(ctx, root, "secret", "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		s.callback = receiver.Client()
+		if attempt == 0 {
+			if err := os.Mkdir(s.jobDir(j.ID), 0700); err != nil {
+				t.Fatal(err)
+			}
+			if err := s.saveJob(j); err != nil {
+				t.Fatal(err)
+			}
+		}
+		cancels <- cancel
+		s.watch(j)
+		cancel()
+		stored, err := s.loadJob(j.ID)
+		want := min(attempt+1, 4)
+		if err != nil || stored.Notified || stored.CallbackAttempts != want || requests.Load() != int32(want) {
+			t.Fatalf("restart %d: attempts=%d requests=%d notified=%v err=%v", attempt, stored.CallbackAttempts, requests.Load(), stored.Notified, err)
+		}
+	}
+}

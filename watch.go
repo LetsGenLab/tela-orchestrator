@@ -15,6 +15,12 @@ import (
 	"time"
 )
 
+const maxCallbackAttempts = 1 + 3 // Initial delivery plus three retries.
+
+func (j job) callbackPending() bool {
+	return !j.Notified && j.CallbackAttempts < maxCallbackAttempts
+}
+
 func (s *service) watch(j job) {
 	for !j.terminal() && s.ctx.Err() == nil {
 		next := j
@@ -36,12 +42,21 @@ func (s *service) watch(j job) {
 			return
 		}
 	}
-	for s.ctx.Err() == nil && s.stillPending(j) {
-		if err := s.notify(j); err != nil {
-			log.Printf("job %s: callback delivery failed: %v", j.ID, err)
-		} else if err := s.markNotified(j); err != nil {
+	for s.ctx.Err() == nil {
+		current, reserved, err := s.reserveCallback(j)
+		if err != nil {
+			log.Printf("job %s: save callback attempt: %v", j.ID, err)
+		} else if !reserved {
+			return
+		} else if err := s.notify(current); err != nil {
+			log.Printf("job %s: callback delivery failed (attempt %d/%d): %v", j.ID, current.CallbackAttempts, maxCallbackAttempts, err)
+		} else if err := s.markNotified(current); err != nil {
 			log.Printf("job %s: save callback delivery: %v", j.ID, err)
 		} else {
+			return
+		}
+		if reserved && current.CallbackAttempts >= maxCallbackAttempts {
+			log.Printf("job %s: callback attempts exhausted", j.ID)
 			return
 		}
 		if !wait(s.ctx, 30*time.Second) {
@@ -158,9 +173,25 @@ func (s *service) saveArtifact(id, telaID string) (bool, error) {
 	return err == nil, err
 }
 
-func (s *service) stillPending(previous job) bool {
+func (s *service) reserveCallback(previous job) (job, bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	current, err := s.loadJob(previous.ID)
-	return err == nil && current.Generation == previous.Generation && !current.Notified
+	if errors.Is(err, os.ErrNotExist) {
+		return current, false, nil
+	}
+	if err != nil {
+		return current, false, err
+	}
+	if current.Generation != previous.Generation || !current.terminal() || !current.callbackPending() {
+		return current, false, nil
+	}
+	// Persist the attempt before sending so a restart cannot reset the limit.
+	current.CallbackAttempts++
+	if err := s.saveJob(current); err != nil {
+		return current, false, err
+	}
+	return current, true, nil
 }
 
 func (s *service) notify(j job) error {
@@ -199,9 +230,16 @@ func (s *service) notify(j job) error {
 func (s *service) markNotified(j job) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if !s.stillPending(j) {
+	current, err := s.loadJob(j.ID)
+	if errors.Is(err, os.ErrNotExist) {
 		return nil
 	}
-	j.Notified = true
-	return s.saveJob(j)
+	if err != nil {
+		return err
+	}
+	if current.Generation != j.Generation || current.Notified {
+		return nil
+	}
+	current.Notified = true
+	return s.saveJob(current)
 }

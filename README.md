@@ -66,7 +66,7 @@ Send a job with a unique `job_id`, a public `callback_url`, and a `params` objec
 }
 ```
 
-The service checks active video jobs against local Tela once per second between responses. Image jobs run in the background through Tela's synchronous image API. When a job reaches a terminal state, the service sends a JSON POST to `callback_url` with `{"job_id":"video_123"}`. Return a 2xx response to acknowledge delivery. Failed deliveries and acknowledgements containing `{"status":"pending"}` are retried every 30 seconds while the job exists. Callbacks can be delivered more than once. The inbound Bearer token stays on this server.
+The service checks active video jobs against local Tela once per second between responses. Image jobs run in the background through Tela's synchronous image API. When a job reaches a terminal state, the service sends a JSON POST to `callback_url` with `{"job_id":"video_123"}`. Return a 2xx response to acknowledge delivery. Failed deliveries and acknowledgements containing `{"status":"pending"}` are retried every 30 seconds, up to three retries after the initial attempt. The attempt count is saved with the job and survives restarts. Callbacks can be delivered more than once. The inbound Bearer token stays on this server.
 
 On callback, fetch the job status. For a completed job, download its artifact with the same Bearer token, then delete the job once the download is safe. Use a new job ID for a new render. If the status is `submission_unknown`, Tela's acceptance could not be confirmed. The service preserves that status across restart and avoids submitting again automatically.
 

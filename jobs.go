@@ -38,10 +38,11 @@ type jobView struct {
 
 type job struct {
 	jobView
-	Generation string `json:"generation"`
-	TelaID     string `json:"tela_id,omitempty"`
-	Callback   string `json:"callback_url"`
-	Notified   bool   `json:"notified,omitempty"`
+	Generation       string `json:"generation"`
+	TelaID           string `json:"tela_id,omitempty"`
+	Callback         string `json:"callback_url"`
+	CallbackAttempts int    `json:"callback_attempts,omitempty"`
+	Notified         bool   `json:"notified,omitempty"`
 }
 
 func (j job) terminal() bool {
@@ -354,7 +355,7 @@ func (s *service) resume() error {
 				return err
 			}
 		}
-		if !j.Notified {
+		if !j.terminal() || j.callbackPending() {
 			go s.watch(j)
 		}
 	}
