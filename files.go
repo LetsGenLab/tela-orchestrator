@@ -189,26 +189,11 @@ func publicClient(timeout time.Duration, redirects bool) *http.Client {
 
 var publicIPv6 = netip.MustParsePrefix("2000::/3")
 
-var blockedNetworks = []netip.Prefix{
-	netip.MustParsePrefix("0.0.0.0/8"), netip.MustParsePrefix("100.64.0.0/10"),
-	netip.MustParsePrefix("192.0.0.0/24"), netip.MustParsePrefix("192.0.2.0/24"),
-	netip.MustParsePrefix("192.88.99.0/24"), netip.MustParsePrefix("198.18.0.0/15"),
-	netip.MustParsePrefix("198.51.100.0/24"), netip.MustParsePrefix("203.0.113.0/24"),
-	netip.MustParsePrefix("240.0.0.0/4"), netip.MustParsePrefix("168.63.129.16/32"),
-	netip.MustParsePrefix("2001::/23"), netip.MustParsePrefix("2001:db8::/32"),
-	netip.MustParsePrefix("2002::/16"), netip.MustParsePrefix("3fff::/20"),
-}
-
 func publicIP(addr netip.Addr) bool {
 	addr = addr.Unmap()
 	if !addr.IsGlobalUnicast() || addr.IsPrivate() ||
 		(addr.Is6() && (!publicIPv6.Contains(addr) || addr.Zone() != "")) {
 		return false
-	}
-	for _, prefix := range blockedNetworks {
-		if prefix.Contains(addr) {
-			return false
-		}
 	}
 	return true
 }
