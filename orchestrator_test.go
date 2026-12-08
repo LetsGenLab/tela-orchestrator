@@ -87,36 +87,24 @@ func TestJobLifecycle(t *testing.T) {
 		switch r.Method + " " + r.URL.Path {
 		case "POST /v1/videos":
 			videoSubmissions.Add(1)
-			var params struct {
-				Refs []string `json:"refs"`
-			}
-			if err := json.NewDecoder(r.Body).Decode(&params); err != nil || len(params.Refs) != 2 {
-				t.Errorf("expected two ordered Tela references: %+v (%v)", params, err)
-				w.WriteHeader(400)
-				return
-			}
-			for i, expected := range []string{"upload bytes", "download bytes"} {
-				got, err := os.ReadFile(params.Refs[i])
-				if string(got) != expected || err != nil {
-					t.Errorf("reference %d = %q (%v)", i, got, err)
-				}
-			}
+			checkTelaForm(t, r, []string{"upload bytes", "download bytes"}, false)
 			respond(w, 202, map[string]string{"id": "vid_test"})
 		case "GET /v1/videos/vid_test":
-			respond(w, 200, map[string]string{"status": "completed"})
+			respond(w, 200, map[string]any{"status": "completed", "elapsed_s": 12.345})
 		case "GET /v1/videos/vid_test/content":
 			_, _ = io.WriteString(w, "MP4 fixture")
 		case "DELETE /v1/videos/vid_test":
 			videoDeletes.Add(1)
 			w.WriteHeader(204)
-		case "POST /v1/images/generations", "POST /v1/images/edits":
+		case "POST /v1/images/edits":
+			checkTelaForm(t, r, []string{"upload bytes"}, true)
+			respond(w, 200, map[string]any{"data": []map[string][]byte{{"b64_json": png}}})
+		case "POST /v1/images/generations":
 			var params struct {
-				Refs           []string `json:"refs"`
-				ResponseFormat string   `json:"response_format"`
-				Model          string   `json:"model"`
+				ResponseFormat string `json:"response_format"`
+				Model          string `json:"model"`
 			}
 			if err := json.NewDecoder(r.Body).Decode(&params); err != nil ||
-				(strings.HasSuffix(r.URL.Path, "/edits") != (len(params.Refs) == 1)) ||
 				params.ResponseFormat != "b64_json" || params.Model != "image-model.safetensors" {
 				t.Errorf("invalid image request at %s: %+v (%v)", r.URL.Path, params, err)
 			}
@@ -227,6 +215,9 @@ func TestJobLifecycle(t *testing.T) {
 		if err := json.Unmarshal(state.Body.Bytes(), &view); err != nil || view.Status != "completed" || view.Artifact != jobPath+"/artifact" {
 			t.Fatalf("invalid completed job: %+v (%v)", view, err)
 		}
+		if tc.id == "video" && (view.ElapsedS == nil || *view.ElapsedS != 12.345) {
+			t.Fatalf("video elapsed_s missing from persisted view: %s", state.Body)
+		}
 		artifact := request("GET", view.Artifact, "", "", key, 200)
 		if artifact.Body.String() != tc.artifact || artifact.Header().Get("Content-Type") != tc.mime {
 			t.Fatalf("wrong %s artifact: %v", tc.id, artifact.Header())
@@ -238,5 +229,59 @@ func TestJobLifecycle(t *testing.T) {
 	request("DELETE", "/files/"+file["file_id"], "", "", key, 204)
 	if videoSubmissions.Load() != 1 || videoDeletes.Load() != 1 {
 		t.Fatalf("expected one video submission and deletion; got %d and %d", videoSubmissions.Load(), videoDeletes.Load())
+	}
+}
+
+func checkTelaForm(t *testing.T, r *http.Request, expected []string, image bool) {
+	t.Helper()
+	if err := r.ParseMultipartForm(1 << 20); err != nil {
+		t.Errorf("expected multipart Tela request: %v", err)
+		return
+	}
+	defer r.MultipartForm.RemoveAll()
+	files := r.MultipartForm.File["refs"]
+	if len(files) != len(expected) || r.FormValue("refs") != "" || r.FormValue("prompt") != "Test" ||
+		r.FormValue("model") != "image-model.safetensors" || image && r.FormValue("response_format") != "b64_json" {
+		t.Errorf("unexpected Tela form fields: %v, %d refs", r.MultipartForm.Value, len(files))
+		return
+	}
+	for i, file := range files {
+		ref, err := file.Open()
+		if err != nil {
+			t.Error(err)
+			continue
+		}
+		data, err := io.ReadAll(ref)
+		ref.Close()
+		if string(data) != expected[i] || err != nil {
+			t.Errorf("reference %d = %q (%v)", i, data, err)
+		}
+	}
+}
+
+func TestNotifyRetriesPendingAcknowledgement(t *testing.T) {
+	var attempts atomic.Int32
+	outbound := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.RawQuery != "tela=attempt&sig=opaque" || r.Header.Get("Authorization") != "" {
+			t.Error("callback query was altered or credentials were added")
+		}
+		if attempts.Add(1) == 1 {
+			respond(w, http.StatusOK, map[string]any{"accepted": true, "status": "pending"})
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	t.Cleanup(outbound.Close)
+	s, err := newService(context.Background(), t.TempDir(), "secret", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.callback = outbound.Client()
+	j := job{jobView: jobView{ID: "video"}, Callback: outbound.URL + "/callback?tela=attempt&sig=opaque"}
+	if err := s.notify(j); err == nil {
+		t.Fatal("pending callback acknowledgement was accepted as terminal")
+	}
+	if err := s.notify(j); err != nil {
+		t.Fatal(err)
 	}
 }

@@ -10,15 +10,14 @@ import (
 	"time"
 )
 
-func (s *service) renderImage(j job, params map[string]json.RawMessage) {
+func (s *service) renderImage(j job, params map[string]json.RawMessage, refs []string) {
 	path := "/v1/images/generations"
-	if _, hasInputs := params["refs"]; hasInputs {
+	if len(refs) > 0 {
 		path = "/v1/images/edits"
 	}
 	params["response_format"] = json.RawMessage(`"b64_json"`)
 	params["output_format"] = json.RawMessage(`"png"`)
-	body, _ := json.Marshal(params)
-	resp, err := s.telaHTTP(s.ctx, http.MethodPost, path, body)
+	resp, err := s.telaRender(s.ctx, path, params, refs)
 	if err != nil {
 		unknownSubmission(&j)
 	} else {

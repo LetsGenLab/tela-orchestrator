@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -26,6 +27,9 @@ func (s *service) watch(j job) {
 				log.Printf("job %s: save status: %v", j.ID, err)
 			} else {
 				j = next
+				if j.terminal() && j.ElapsedS != nil {
+					log.Printf("job %s: Tela video %s status=%s elapsed_s=%.3f", j.ID, j.TelaID, j.Status, *j.ElapsedS)
+				}
 			}
 		}
 		if !j.terminal() && !wait(s.ctx, time.Second) {
@@ -62,29 +66,23 @@ func (s *service) poll(j *job) error {
 		return errors.New("missing Tela job ID")
 	}
 	if _, err := os.Stat(filepath.Join(s.jobDir(j.ID), "artifact.mp4")); err == nil {
+		// A previous attempt may have saved the artifact before saving job.json.
+		if result, _, err := s.telaStatus(j.TelaID); err == nil && result.Status == "completed" {
+			j.ElapsedS = result.ElapsedS
+		}
 		complete(j)
 		return nil
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	ctx, cancel := context.WithTimeout(s.ctx, 10*time.Second)
-	defer cancel()
-	resp, err := s.telaRequest(ctx, http.MethodGet, "/"+j.TelaID, nil)
+	result, found, err := s.telaStatus(j.TelaID)
 	if err != nil {
-		return fmt.Errorf("poll Tela: %w", err)
+		return err
 	}
-	defer resp.Body.Close()
-	if resp.StatusCode == 404 {
+	if !found {
 		j.Status = "failed"
 		j.Error = "Tela job no longer exists"
 		return nil
-	}
-	if resp.StatusCode != 200 {
-		return fmt.Errorf("Tela status returned HTTP %d", resp.StatusCode)
-	}
-	var result telaVideo
-	if err := decodeTela(resp, &result); err != nil {
-		return fmt.Errorf("decode Tela status: %w", err)
 	}
 	switch result.Status {
 	case "queued", "in_progress":
@@ -92,6 +90,7 @@ func (s *service) poll(j *job) error {
 	case "failed":
 		j.Status = "failed"
 		j.Error = result.Error.Message
+		j.ElapsedS = result.ElapsedS
 	case "completed":
 		found, err := s.saveArtifact(j.ID, j.TelaID)
 		if err != nil {
@@ -100,13 +99,36 @@ func (s *service) poll(j *job) error {
 		if !found {
 			j.Status = "failed"
 			j.Error = "Tela artifact no longer exists"
+			j.ElapsedS = result.ElapsedS
 			return nil
 		}
+		j.ElapsedS = result.ElapsedS
 		complete(j)
 	default:
 		return errors.New("unrecognized Tela job status")
 	}
 	return nil
+}
+
+func (s *service) telaStatus(id string) (telaVideo, bool, error) {
+	var result telaVideo
+	ctx, cancel := context.WithTimeout(s.ctx, 10*time.Second)
+	defer cancel()
+	resp, err := s.telaRequest(ctx, http.MethodGet, "/"+id, nil)
+	if err != nil {
+		return result, false, fmt.Errorf("poll Tela: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusNotFound {
+		return result, false, nil
+	}
+	if resp.StatusCode != http.StatusOK {
+		return result, false, fmt.Errorf("Tela status returned HTTP %d", resp.StatusCode)
+	}
+	if err := decodeTela(resp, &result); err != nil {
+		return result, false, fmt.Errorf("decode Tela status: %w", err)
+	}
+	return result, true, nil
 }
 
 func complete(j *job) {
@@ -151,11 +173,25 @@ func (s *service) notify(j job) error {
 	resp, err := s.callback.Do(req)
 	if err != nil {
 		// HTTP client errors can include callback URL credentials in the query.
+		var dnsError *net.DNSError
+		var networkError net.Error
+		if errors.As(err, &networkError) && networkError.Timeout() {
+			return errors.New("callback HTTP request timed out")
+		}
+		if errors.As(err, &dnsError) {
+			return errors.New("callback hostname lookup failed")
+		}
 		return errors.New("could not reach callback endpoint")
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return fmt.Errorf("endpoint returned HTTP %d", resp.StatusCode)
+	}
+	var ack struct {
+		Status string `json:"status"`
+	}
+	if json.NewDecoder(io.LimitReader(resp.Body, 4<<10)).Decode(&ack) == nil && ack.Status == "pending" {
+		return errors.New("callback receiver is still waiting for a terminal job")
 	}
 	return nil
 }

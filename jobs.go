@@ -28,11 +28,12 @@ type jobRequest struct {
 }
 
 type jobView struct {
-	ID       string `json:"job_id"`
-	Type     string `json:"type"`
-	Status   string `json:"status"`
-	Error    string `json:"error,omitempty"`
-	Artifact string `json:"artifact_url,omitempty"`
+	ID       string   `json:"job_id"`
+	Type     string   `json:"type"`
+	Status   string   `json:"status"`
+	Error    string   `json:"error,omitempty"`
+	Artifact string   `json:"artifact_url,omitempty"`
+	ElapsedS *float64 `json:"elapsed_s,omitempty"`
 }
 
 type job struct {
@@ -186,8 +187,9 @@ func (s *service) createJob(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}()
+	var paths []string
 	if len(req.Inputs) > 0 {
-		paths := make([]string, 0, len(req.Inputs))
+		paths = make([]string, 0, len(req.Inputs))
 		for i, input := range req.Inputs {
 			path, err := s.prepareInput(r.Context(), dir, i, input)
 			if err != nil {
@@ -196,7 +198,6 @@ func (s *service) createJob(w http.ResponseWriter, r *http.Request) {
 			}
 			paths = append(paths, path)
 		}
-		req.Params["refs"], _ = json.Marshal(paths)
 	}
 	j.Status = "submitting"
 	if j.Type == "image" {
@@ -208,11 +209,11 @@ func (s *service) createJob(w http.ResponseWriter, r *http.Request) {
 	}
 	prepared = true
 	if j.Type == "image" {
-		go s.renderImage(j, req.Params)
+		go s.renderImage(j, req.Params, paths)
 		respond(w, http.StatusAccepted, j.jobView)
 		return
 	}
-	s.submit(&j, req.Params)
+	s.submit(&j, req.Params, paths)
 	if err := s.saveJob(j); err != nil {
 		log.Printf("job %s: save Tela submission %s: %v", j.ID, j.TelaID, err)
 		fail(w, 500, "could not record Tela response")
@@ -222,12 +223,11 @@ func (s *service) createJob(w http.ResponseWriter, r *http.Request) {
 	respond(w, http.StatusAccepted, j.jobView)
 }
 
-func (s *service) submit(j *job, params map[string]json.RawMessage) {
-	body, _ := json.Marshal(params)
+func (s *service) submit(j *job, params map[string]json.RawMessage, refs []string) {
 	// The submission can outlive the caller's connection once the inputs are ready.
 	ctx, cancel := context.WithTimeout(s.ctx, 45*time.Second)
 	defer cancel()
-	resp, err := s.telaRequest(ctx, http.MethodPost, "", body)
+	resp, err := s.telaRender(ctx, "/v1/videos", params, refs)
 	if err != nil {
 		unknownSubmission(j)
 		return
@@ -362,9 +362,10 @@ func (s *service) resume() error {
 }
 
 type telaVideo struct {
-	ID     string `json:"id"`
-	Status string `json:"status"`
-	Error  struct {
+	ID       string   `json:"id"`
+	Status   string   `json:"status"`
+	ElapsedS *float64 `json:"elapsed_s"`
+	Error    struct {
 		Message string `json:"message"`
 	} `json:"error"`
 }
