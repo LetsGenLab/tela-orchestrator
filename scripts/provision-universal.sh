@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
 # Vast vastai/base-image (x86_64). Set PROVISIONING_SCRIPT to this file's URL
-# and inject TELA_ORCHESTRATOR_KEY as a private instance environment variable.
+# and supply TELA_ORCHESTRATOR_KEY or set TELA_GENERATE_ORCHESTRATOR_KEY=1.
 # TELA_BASE_MODEL_URL can override the Ref2VA INT8 checkpoint URL.
 # Orchestrator defaults to 127.0.0.1:18080. Use an SSH tunnel or HTTPS proxy.
 set +x
 set -euo pipefail
 umask 077
+SECONDS=0
 
 profile='Universal RTX 3090/4090'
 root=/workspace/tela-ref2va
@@ -13,15 +14,18 @@ models="$root/models"
 config=/etc/tela-ref2va
 listen_host=${TELA_ORCHESTRATOR_LISTEN_HOST:-127.0.0.1}
 vram_budget=${TELA_VRAM_BUDGET:-20gb}
-base_url=${TELA_BASE_MODEL_URL:-https://huggingface.co/WarmBloodAban/Minimax-h3_Singularity/resolve/main/Minimax-h3_Singularity_ref2va_v1.3_int8.safetensors}
-codec_url=https://huggingface.co/HikariDawn/CodecOPSD-H3-Ref2VA/resolve/main/codecopsd_minimax_h3_ref2va.safetensors
+base_url=${TELA_BASE_MODEL_URL:-https://huggingface.co/WarmBloodAban/Minimax-h3_Singularity/resolve/1259cf16cd0b655ba691a32fb46a409142762972/Minimax-h3_Singularity_ref2va_v1.3_int8.safetensors}
+codec_url=https://huggingface.co/HikariDawn/CodecOPSD-H3-Ref2VA/resolve/bbed8513c65d06008f07d4e6be7140eab86c6d41/codecopsd_minimax_h3_ref2va.safetensors
 
 fail() { printf 'Tela %s: %s\n' "$profile" "$*" >&2; exit 1; }
 
 [[ $EUID == 0 && $(uname -s) == Linux && $(uname -m) == x86_64 ]] ||
     fail 'run as root on an x86_64 Linux Vast base-image instance'
-[[ -n ${TELA_ORCHESTRATOR_KEY:-} && $TELA_ORCHESTRATOR_KEY != *[[:space:]]* ]] ||
-    fail 'set TELA_ORCHESTRATOR_KEY to a nonempty Bearer token without spaces'
+if [[ -z ${TELA_ORCHESTRATOR_KEY:-} && ${TELA_GENERATE_ORCHESTRATOR_KEY:-} != 1 ]]; then
+    fail 'set TELA_ORCHESTRATOR_KEY or enable TELA_GENERATE_ORCHESTRATOR_KEY=1'
+fi
+[[ ${TELA_ORCHESTRATOR_KEY:-} != *[[:space:]]* ]] ||
+    fail 'TELA_ORCHESTRATOR_KEY must not contain spaces'
 case "$listen_host" in
     127.0.0.1|0.0.0.0) ;;
     *) fail 'TELA_ORCHESTRATOR_LISTEN_HOST must be 127.0.0.1 or 0.0.0.0' ;;
@@ -65,7 +69,9 @@ latest() {
 }
 
 install_release() (
-    local repo=$1 tag=$2 asset=$3 destination="$root/releases/${1##*/}/$2"
+    local repo=$1 tag=$2 asset=$3
+    [[ $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "invalid release tag for $repo"
+    local destination="$root/releases/${repo##*/}/$tag"
     if [[ -d $destination ]]; then
         exit 0
     fi
@@ -128,8 +134,8 @@ CHECK_WEIGHT
     printf '%s\n' "$url_id" > "$destination.url"
 }
 
-tela_tag=$(latest sfumato-ai/tela)
-orchestrator_tag=$(latest LetsGenLab/tela-orchestrator)
+tela_tag=${TELA_RELEASE_TAG:-$(latest sfumato-ai/tela)}
+orchestrator_tag=${TELA_ORCHESTRATOR_RELEASE_TAG:-$(latest LetsGenLab/tela-orchestrator)}
 printf 'Installing Tela %s cu134 and Orchestrator %s on %s (sm_%s)\n' \
     "$tela_tag" "$orchestrator_tag" "$profile" "${cap/./}"
 install_release sfumato-ai/tela "$tela_tag" tela-linux-x86_64-cu134.tar.gz
@@ -140,19 +146,28 @@ orchestrator="$root/releases/tela-orchestrator/$orchestrator_tag/tela-orchestrat
 checkpoint="$models/diffusion_models/ref2va.safetensors"
 codec="$models/loras/codecopsd_minimax_h3_ref2va.safetensors"
 qwen="$models/text_encoders/qwen3vl_32b_minimax_h3_int4.safetensors"
-comfy=https://huggingface.co/Comfy-Org/MiniMax-H3/resolve/main
+comfy=https://huggingface.co/Comfy-Org/MiniMax-H3/resolve/4b53a35191437de05370da548e59aeabe2a5a09a
 
 export TELA_MODELS="$models" COMFYUI_MODELS=off
-doctor=$("$tela" doctor --json)
-[[ $doctor =~ \"codec_gazer\"[[:space:]]*:[[:space:]]*true ]] || fail 'Tela cu134 release is missing CodecOPSD support'
 download_weight "$base_url" "$checkpoint"
 download_weight "$codec_url" "$codec"
-download_weight https://huggingface.co/sfumato-ai/MiniMax-H3-INT4/resolve/main/text_encoders/qwen3vl_32b_minimax_h3_int4.safetensors "$qwen"
+download_weight https://huggingface.co/sfumato-ai/MiniMax-H3-INT4/resolve/7b3aca37f1a8447cf60e64108a0e6ae12a5cec2b/text_encoders/qwen3vl_32b_minimax_h3_int4.safetensors "$qwen"
 for weight in minimax_h3_video_vae_int8_convrot.safetensors minimax_h3_audio_vae_fp32.safetensors; do
     download_weight "$comfy/vae/$weight" "$models/vae/$weight"
 done
 
+doctor=$("$tela" doctor --json) || fail 'Tela doctor failed after installing models'
+[[ $doctor =~ \"codec_gazer\"[[:space:]]*:[[:space:]]*true ]] || fail 'Tela cu134 release is missing CodecOPSD support'
+
 # Keep the token outside the workspace and Supervisor configuration.
+if [[ -z ${TELA_ORCHESTRATOR_KEY:-} ]]; then
+    if [[ -s $config/key.env ]]; then
+        source "$config/key.env"
+    else
+        TELA_ORCHESTRATOR_KEY=$(python3 -c 'import secrets; print(secrets.token_hex(32))')
+    fi
+fi
+export TELA_ORCHESTRATOR_KEY
 printf 'export TELA_ORCHESTRATOR_KEY=%q\n' "$TELA_ORCHESTRATOR_KEY" > "$config/key.env"
 chmod 0600 "$config/key.env"
 {
@@ -206,6 +221,9 @@ while time.monotonic() < deadline:
         with http.open("http://127.0.0.1:8765/v1/models", timeout=5) as models:
             if "ref2va" not in models.read().decode():
                 raise ValueError("Ref2VA is missing")
+        with http.open("http://127.0.0.1:18080/health", timeout=5) as health:
+            if json.load(health)["status"] != "ok":
+                raise ValueError("Orchestrator does not report Tela ready")
         endpoint = "http://127.0.0.1:18080/jobs/tela-provision-readiness"
         for headers, expected in (
             ({}, 401),
@@ -225,4 +243,5 @@ else:
     raise SystemExit("Tela services did not become ready. See /workspace/tela-ref2va/logs/")
 CHECK_SERVICES
 
-printf 'Tela %s is ready. Orchestrator listens on %s:18080.\n' "$profile" "$listen_host"
+printf 'Tela %s is ready after %ss. Orchestrator listens on %s:18080.\n' \
+    "$profile" "$SECONDS" "$listen_host"
