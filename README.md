@@ -39,7 +39,7 @@ For one-click GPU setup on Vast.ai, see the [Vast provisioning guide](scripts/RE
 | --- | --- |
 | `POST /files` | Upload one multipart field named `file`. Returns `201` with `file_id`. |
 | `POST /jobs` | Create an image or video job. Returns `202` with its initial status. Repeating a job ID returns the existing job with `200`, or `409` while its inputs are being prepared. |
-| `GET /jobs/{job_id}` | Get the status, an optional error, and the relative `artifact_url` when completed. Terminal video jobs include Tela's `elapsed_s` when available. |
+| `GET /jobs/{job_id}` | Get the status, an optional error, and the relative `artifact_url` when completed. Successful jobs include Tela's `elapsed_s` when available. For images this comes from the image response's `tela.wall_ms`. |
 | `GET /jobs/{job_id}/artifact` | Download the PNG or MP4. |
 | `DELETE /jobs/{job_id}` | Clean up a terminal job, its local inputs and artifact, and its Tela record. Returns `204` for a job that has already been removed. |
 | `DELETE /files/{file_id}` | Remove an uploaded file ID. Jobs that already attached the file retain their own copy. |
@@ -50,7 +50,7 @@ curl -fsS http://127.0.0.1:8080/files \
   -F 'file=@reference.png'
 ```
 
-Send a job with a unique `job_id`, a public `callback_url`, and a `params` object with Tela render settings. Set `type` to `image` for a PNG, or use `video` (the default) for an MP4. The optional `inputs` array accepts up to 16 uploaded file IDs and public HTTP(S) URLs, mixed in reference order. Orchestrator streams those inputs as multipart files to local Tela. Image jobs with inputs use Tela's image edit endpoint. Each input is limited to 256 MiB, and Tela's `--max-body-mb` limits the combined upload. A failed input download returns an error before submission. Set `params.model` to an installed model name when you need to select a model other than Tela's default.
+Send a job with a unique `job_id`, a public `callback_url`, and a `params` object with Tela render settings. Set `type` to `image` for a PNG, or use `video` (the default) for an MP4. The optional `inputs` array accepts up to 16 uploaded file IDs and public HTTP(S) URLs, mixed in reference order. Orchestrator streams those inputs as multipart files to local Tela. Image jobs with inputs use Tela's image edit endpoint. For an image edit, set the numeric `params.sheet-megapixels` (for example `0.4`) to let Tela size each reference for inference. Each input is limited to 256 MiB, and Tela's `--max-body-mb` limits the combined upload. A failed input download returns an error before submission. Set `params.model` to an installed model name when you need to select a model other than Tela's default.
 
 ```json
 {

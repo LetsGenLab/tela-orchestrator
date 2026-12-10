@@ -21,7 +21,7 @@ func (s *service) renderImage(j job, params map[string]json.RawMessage, refs []s
 	if err != nil {
 		unknownSubmission(&j)
 	} else {
-		err = s.saveImage(j, resp)
+		err = s.saveImage(&j, resp)
 		resp.Body.Close()
 		if err != nil {
 			j.Status, j.Error = "failed", err.Error()
@@ -43,7 +43,7 @@ func (s *service) renderImage(j job, params map[string]json.RawMessage, refs []s
 	}
 }
 
-func (s *service) saveImage(j job, resp *http.Response) error {
+func (s *service) saveImage(j *job, resp *http.Response) error {
 	if resp.StatusCode != http.StatusOK {
 		var result telaVideo
 		if decodeTela(resp, &result) == nil && result.Error.Message != "" {
@@ -55,6 +55,9 @@ func (s *service) saveImage(j job, resp *http.Response) error {
 		Data []struct {
 			PNG []byte `json:"b64_json"`
 		} `json:"data"`
+		Tela struct {
+			WallMs float64 `json:"wall_ms"`
+		} `json:"tela"`
 	}
 	const maxImageResponse = 96 << 20
 	if err := json.NewDecoder(io.LimitReader(resp.Body, maxImageResponse)).Decode(&result); err != nil {
@@ -62,6 +65,10 @@ func (s *service) saveImage(j job, resp *http.Response) error {
 	}
 	if len(result.Data) != 1 || len(result.Data[0].PNG) == 0 {
 		return errors.New("Tela returned no image")
+	}
+	if result.Tela.WallMs > 0 {
+		elapsed := result.Tela.WallMs / 1000
+		j.ElapsedS = &elapsed
 	}
 	name, _ := j.artifactFile()
 	return atomicWrite(s.jobDir(j.ID), name, func(w io.Writer) error {

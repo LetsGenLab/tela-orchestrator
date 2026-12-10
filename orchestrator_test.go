@@ -98,7 +98,7 @@ func TestJobLifecycle(t *testing.T) {
 			w.WriteHeader(204)
 		case "POST /v1/images/edits":
 			checkTelaForm(t, r, []string{"upload bytes"}, true)
-			respond(w, 200, map[string]any{"data": []map[string][]byte{{"b64_json": png}}})
+			respond(w, 200, map[string]any{"data": []map[string][]byte{{"b64_json": png}}, "tela": map[string]float64{"wall_ms": 11850}})
 		case "POST /v1/images/generations":
 			var params struct {
 				ResponseFormat string `json:"response_format"`
@@ -108,7 +108,7 @@ func TestJobLifecycle(t *testing.T) {
 				params.ResponseFormat != "b64_json" || params.Model != "image-model.safetensors" {
 				t.Errorf("invalid image request at %s: %+v (%v)", r.URL.Path, params, err)
 			}
-			respond(w, 200, map[string]any{"data": []map[string][]byte{{"b64_json": png}}})
+			respond(w, 200, map[string]any{"data": []map[string][]byte{{"b64_json": png}}, "tela": map[string]float64{"wall_ms": 11850}})
 		default:
 			t.Errorf("unexpected Tela request: %s %s", r.Method, r.URL.Path)
 			w.WriteHeader(404)
@@ -176,9 +176,13 @@ func TestJobLifecycle(t *testing.T) {
 	}
 
 	makeJob := func(id, kind string, inputs []string) string {
+		params := map[string]any{"prompt": "Test", "model": "image-model.safetensors"}
+		if kind == "image" && len(inputs) > 0 {
+			params["sheet-megapixels"] = 0.4
+		}
 		body, err := json.Marshal(map[string]any{
 			"job_id": id, "type": kind, "callback_url": outbound.URL + "/callback",
-			"inputs": inputs, "params": map[string]string{"prompt": "Test", "model": "image-model.safetensors"},
+			"inputs": inputs, "params": params,
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -215,8 +219,12 @@ func TestJobLifecycle(t *testing.T) {
 		if err := json.Unmarshal(state.Body.Bytes(), &view); err != nil || view.Status != "completed" || view.Artifact != jobPath+"/artifact" {
 			t.Fatalf("invalid completed job: %+v (%v)", view, err)
 		}
-		if tc.id == "video" && (view.ElapsedS == nil || *view.ElapsedS != 12.345) {
-			t.Fatalf("video elapsed_s missing from persisted view: %s", state.Body)
+		wantElapsed := 11.85
+		if tc.id == "video" {
+			wantElapsed = 12.345
+		}
+		if view.ElapsedS == nil || *view.ElapsedS != wantElapsed {
+			t.Fatalf("%s elapsed_s missing from persisted view: %s", tc.id, state.Body)
 		}
 		artifact := request("GET", view.Artifact, "", "", key, 200)
 		if artifact.Body.String() != tc.artifact || artifact.Header().Get("Content-Type") != tc.mime {
@@ -241,7 +249,8 @@ func checkTelaForm(t *testing.T, r *http.Request, expected []string, image bool)
 	defer r.MultipartForm.RemoveAll()
 	files := r.MultipartForm.File["refs"]
 	if len(files) != len(expected) || r.FormValue("refs") != "" || r.FormValue("prompt") != "Test" ||
-		r.FormValue("model") != "image-model.safetensors" || image && r.FormValue("response_format") != "b64_json" {
+		r.FormValue("model") != "image-model.safetensors" || image && (r.FormValue("response_format") != "b64_json" || r.FormValue("sheet-megapixels") != "0.4") ||
+		!image && r.FormValue("sheet-megapixels") != "" {
 		t.Errorf("unexpected Tela form fields: %v, %d refs", r.MultipartForm.Value, len(files))
 		return
 	}
