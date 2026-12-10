@@ -98,7 +98,7 @@ func TestJobLifecycle(t *testing.T) {
 			w.WriteHeader(204)
 		case "POST /v1/images/edits":
 			checkTelaForm(t, r, []string{"upload bytes"}, true)
-			respond(w, 200, map[string]any{"data": []map[string][]byte{{"b64_json": png}}})
+			respond(w, 200, map[string]any{"data": []map[string][]byte{{"b64_json": png}}, "tela": map[string]float64{"wall_ms": 11850}})
 		case "POST /v1/images/generations":
 			var params struct {
 				ResponseFormat string `json:"response_format"`
@@ -108,7 +108,7 @@ func TestJobLifecycle(t *testing.T) {
 				params.ResponseFormat != "b64_json" || params.Model != "image-model.safetensors" {
 				t.Errorf("invalid image request at %s: %+v (%v)", r.URL.Path, params, err)
 			}
-			respond(w, 200, map[string]any{"data": []map[string][]byte{{"b64_json": png}}})
+			respond(w, 200, map[string]any{"data": []map[string][]byte{{"b64_json": png}}, "tela": map[string]float64{"wall_ms": 11850}})
 		default:
 			t.Errorf("unexpected Tela request: %s %s", r.Method, r.URL.Path)
 			w.WriteHeader(404)
@@ -219,8 +219,12 @@ func TestJobLifecycle(t *testing.T) {
 		if err := json.Unmarshal(state.Body.Bytes(), &view); err != nil || view.Status != "completed" || view.Artifact != jobPath+"/artifact" {
 			t.Fatalf("invalid completed job: %+v (%v)", view, err)
 		}
-		if tc.id == "video" && (view.ElapsedS == nil || *view.ElapsedS != 12.345) {
-			t.Fatalf("video elapsed_s missing from persisted view: %s", state.Body)
+		wantElapsed := 11.85
+		if tc.id == "video" {
+			wantElapsed = 12.345
+		}
+		if view.ElapsedS == nil || *view.ElapsedS != wantElapsed {
+			t.Fatalf("%s elapsed_s missing from persisted view: %s", tc.id, state.Body)
 		}
 		artifact := request("GET", view.Artifact, "", "", key, 200)
 		if artifact.Body.String() != tc.artifact || artifact.Header().Get("Content-Type") != tc.mime {

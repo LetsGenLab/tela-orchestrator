@@ -39,7 +39,7 @@ For one-click GPU setup on Vast.ai, see the [Vast provisioning guide](scripts/RE
 | --- | --- |
 | `POST /files` | Upload one multipart field named `file`. Returns `201` with `file_id`. |
 | `POST /jobs` | Create an image or video job. Returns `202` with its initial status. Repeating a job ID returns the existing job with `200`, or `409` while its inputs are being prepared. |
-| `GET /jobs/{job_id}` | Get the status, an optional error, and the relative `artifact_url` when completed. Terminal video jobs include Tela's `elapsed_s` when available. |
+| `GET /jobs/{job_id}` | Get the status, an optional error, and the relative `artifact_url` when completed. Successful jobs include Tela's `elapsed_s` when available. For images this comes from the image response's `tela.wall_ms`. |
 | `GET /jobs/{job_id}/artifact` | Download the PNG or MP4. |
 | `DELETE /jobs/{job_id}` | Clean up a terminal job, its local inputs and artifact, and its Tela record. Returns `204` for a job that has already been removed. |
 | `DELETE /files/{file_id}` | Remove an uploaded file ID. Jobs that already attached the file retain their own copy. |
