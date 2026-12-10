@@ -50,7 +50,7 @@ curl -fsS http://127.0.0.1:8080/files \
   -F 'file=@reference.png'
 ```
 
-Send a job with a unique `job_id`, a public `callback_url`, and a `params` object with Tela render settings. Set `type` to `image` for a PNG, or use `video` (the default) for an MP4. The optional `inputs` array accepts up to 16 uploaded file IDs and public HTTP(S) URLs, mixed in reference order. Orchestrator streams those inputs as multipart files to local Tela. Image jobs with inputs use Tela's image edit endpoint. Each input is limited to 256 MiB, and Tela's `--max-body-mb` limits the combined upload. A failed input download returns an error before submission. Set `params.model` to an installed model name when you need to select a model other than Tela's default.
+Send a job with a unique `job_id`, a public `callback_url`, and a `params` object with Tela render settings. Set `type` to `image` for a PNG, or use `video` (the default) for an MP4. The optional `inputs` array accepts up to 16 uploaded file IDs and public HTTP(S) URLs, mixed in reference order. Orchestrator streams those inputs as multipart files to local Tela. Image jobs with inputs use Tela's image edit endpoint. For an image edit, set the numeric `params.sheet-megapixels` (for example `0.4`) to let Tela size each reference for inference. Each input is limited to 256 MiB, and Tela's `--max-body-mb` limits the combined upload. A failed input download returns an error before submission. Set `params.model` to an installed model name when you need to select a model other than Tela's default.
 
 ```json
 {

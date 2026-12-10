@@ -99,7 +99,7 @@ func (s *service) saveJob(j job) error {
 }
 
 // Only pass render settings. All filesystem inputs are resolved by the service.
-const renderParams = " prompt model negative_prompt prompt_neg size width height frames seconds seed steps cfg guidance_scale sampler audio crf pix_fmt quant remake pins keyframe_until window_frames window_overlap window_rope window_blend vram_budget gpu_limit "
+const renderParams = " prompt model negative_prompt prompt_neg size width height frames seconds seed steps cfg guidance_scale sampler audio crf pix_fmt quant remake pins keyframe_until window_frames window_overlap window_rope window_blend vram_budget gpu_limit sheet-megapixels "
 
 func (s *service) createJob(w http.ResponseWriter, r *http.Request) {
 	r.Body = http.MaxBytesReader(w, r.Body, 64<<10)
@@ -137,6 +137,13 @@ func (s *service) createJob(w http.ResponseWriter, r *http.Request) {
 	for key := range req.Params {
 		if key == "" || strings.ContainsRune(key, ' ') || !strings.Contains(renderParams, " "+key+" ") {
 			fail(w, 400, "unsupported Tela parameter: "+key)
+			return
+		}
+	}
+	if raw, ok := req.Params["sheet-megapixels"]; ok {
+		var megapixels float64
+		if req.Type != "image" || len(req.Inputs) == 0 || json.Unmarshal(raw, &megapixels) != nil || megapixels <= 0 {
+			fail(w, 400, "params.sheet-megapixels must be a positive number for image jobs with references")
 			return
 		}
 	}
