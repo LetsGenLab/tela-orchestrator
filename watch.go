@@ -80,24 +80,32 @@ func (s *service) poll(j *job) error {
 	if j.TelaID == "" {
 		return errors.New("missing Tela job ID")
 	}
-	if _, err := os.Stat(filepath.Join(s.jobDir(j.ID), "artifact.mp4")); err == nil {
-		// A previous attempt may have saved the artifact before saving job.json.
-		if result, _, err := s.telaStatus(j.TelaID); err == nil && result.Status == "completed" {
-			j.ElapsedS = result.ElapsedS
+	if !j.DirectArtifact {
+		if _, err := os.Stat(filepath.Join(s.jobDir(j.ID), "artifact.mp4")); err == nil {
+			// A previous attempt may have saved the artifact before saving job.json.
+			if result, _, err := s.telaStatus(j.TelaID); err == nil && result.Status == "completed" {
+				j.ElapsedS = result.ElapsedS
+			}
+			complete(j)
+			return nil
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return err
 		}
-		complete(j)
-		return nil
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return err
 	}
 	result, found, err := s.telaStatus(j.TelaID)
 	if err != nil {
 		return err
 	}
+	if j.DirectArtifact && (!found || result.ID != j.TelaID) {
+		return errors.New("Tela job status is unavailable")
+	}
 	if !found {
 		j.Status = "failed"
 		j.Error = "Tela job no longer exists"
 		return nil
+	}
+	if j.DirectArtifact {
+		j.CompletedAt = result.CompletedAt
 	}
 	switch result.Status {
 	case "queued", "in_progress":
@@ -107,6 +115,13 @@ func (s *service) poll(j *job) error {
 		j.Error = result.Error.Message
 		j.ElapsedS = result.ElapsedS
 	case "completed":
+		j.ElapsedS = result.ElapsedS
+		if j.DirectArtifact {
+			// Only the GPU host serves this artifact. The watcher keeps its path.
+			j.NativeArtifact = "/v1/videos/" + j.TelaID + "/content"
+			complete(j)
+			return nil
+		}
 		found, err := s.saveArtifact(j.ID, j.TelaID)
 		if err != nil {
 			return err
@@ -114,10 +129,8 @@ func (s *service) poll(j *job) error {
 		if !found {
 			j.Status = "failed"
 			j.Error = "Tela artifact no longer exists"
-			j.ElapsedS = result.ElapsedS
 			return nil
 		}
-		j.ElapsedS = result.ElapsedS
 		complete(j)
 	default:
 		return errors.New("unrecognized Tela job status")

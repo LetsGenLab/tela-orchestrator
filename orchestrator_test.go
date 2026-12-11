@@ -81,6 +81,7 @@ func TestWorkspaceLockIsExclusive(t *testing.T) {
 
 func TestJobLifecycle(t *testing.T) {
 	var videoSubmissions atomic.Int32
+	var videoArtifactReads atomic.Int32
 	var videoDeletes atomic.Int32
 	png := []byte("\x89PNG\r\n\x1a\nfixture")
 	tela := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -90,8 +91,9 @@ func TestJobLifecycle(t *testing.T) {
 			checkTelaForm(t, r, []string{"upload bytes", "download bytes"}, false)
 			respond(w, 202, map[string]string{"id": "vid_test"})
 		case "GET /v1/videos/vid_test":
-			respond(w, 200, map[string]any{"status": "completed", "elapsed_s": 12.345})
+			respond(w, 200, map[string]any{"id": "vid_test", "status": "completed", "elapsed_s": 12.345})
 		case "GET /v1/videos/vid_test/content":
+			videoArtifactReads.Add(1)
 			_, _ = io.WriteString(w, "MP4 fixture")
 		case "DELETE /v1/videos/vid_test":
 			videoDeletes.Add(1)
@@ -177,7 +179,7 @@ func TestJobLifecycle(t *testing.T) {
 
 	makeJob := func(id, kind string, inputs []string) string {
 		body, err := json.Marshal(map[string]any{
-			"job_id": id, "type": kind, "callback_url": outbound.URL + "/callback",
+			"job_id": id, "type": kind, "callback_url": outbound.URL + "/callback?machine=1",
 			"inputs": inputs, "params": map[string]string{"prompt": "Test", "model": "image-model.safetensors"},
 		})
 		if err != nil {
@@ -225,6 +227,9 @@ func TestJobLifecycle(t *testing.T) {
 		artifact := request("GET", view.Artifact, "", "", key, 200)
 		if artifact.Body.String() != tc.artifact || artifact.Header().Get("Content-Type") != tc.mime {
 			t.Fatalf("wrong %s artifact: %v", tc.id, artifact.Header())
+		}
+		if tc.id == "video" && videoArtifactReads.Load() != 1 {
+			t.Fatal("legacy watcher must copy the video before notifying")
 		}
 		request("DELETE", jobPath, "", "", key, 204)
 		request("DELETE", jobPath, "", "", key, 204)
@@ -326,5 +331,100 @@ func TestCallbackRetryLimitSurvivesRestart(t *testing.T) {
 		if err != nil || stored.Notified || stored.CallbackAttempts != want || requests.Load() != int32(want) {
 			t.Fatalf("restart %d: attempts=%d requests=%d notified=%v err=%v", attempt, stored.CallbackAttempts, requests.Load(), stored.Notified, err)
 		}
+	}
+}
+
+func TestDirectVideoWatchUsesRecordedNativeReceipt(t *testing.T) {
+	const id = "01234567-0123-4567-abcd-0123456789ab"
+	const key = "Bearer fixture-key"
+	var mediaCalls atomic.Int32
+	native := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != key {
+			t.Error("missing native authorization")
+		}
+		switch r.Method + " " + r.URL.Path {
+		case "POST /v1/videos":
+			mediaCalls.Add(1)
+			body, err := io.ReadAll(r.Body)
+			if err != nil || string(body) != "reference bytes" {
+				t.Errorf("invalid proxied upload: %q (%v)", body, err)
+			}
+			respond(w, 202, map[string]string{"id": "vid_native_job_42"})
+		case "GET /v1/videos/vid_native_job_42":
+			respond(w, 200, map[string]any{"id": "vid_native_job_42", "status": "completed", "completed_at": 1780000000, "elapsed_s": 24.123})
+		case "GET /v1/videos/vid_native_job_42/content":
+			mediaCalls.Add(1)
+			w.Header().Set("Content-Type", "video/mp4")
+			_, _ = io.WriteString(w, "MP4 bytes")
+		default:
+			w.WriteHeader(404)
+		}
+	}))
+	defer native.Close()
+	notified := make(chan string, 1)
+	callback := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]string
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		notified <- body["job_id"]
+		w.WriteHeader(204)
+	}))
+	defer callback.Close()
+
+	ctx, stop := context.WithCancel(context.Background())
+	defer stop()
+	s, err := newService(ctx, t.TempDir(), "fixture-key", native.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.callback, s.directVideoArtifact, s.telaKey = callback.Client(), true, "fixture-key"
+	call := func(method, path, body, authorization string, want int) []byte {
+		t.Helper()
+		r := httptest.NewRequest(method, path, strings.NewReader(body))
+		r.Header.Set("Authorization", authorization)
+		w := httptest.NewRecorder()
+		s.routes().ServeHTTP(w, r)
+		if w.Code != want {
+			t.Fatalf("%s %s: got %d, want %d: %s", method, path, w.Code, want, w.Body)
+		}
+		return w.Body.Bytes()
+	}
+	call("GET", "/internal/native-auth", "", "", 401)
+	call("GET", "/internal/native-auth", "", key, 204)
+	call("POST", "/v1/videos", "reference bytes", "", 401)
+	outputID := call("POST", "/v1/videos", "reference bytes", key, 202)
+	if !bytes.Contains(outputID, []byte(`"id":"vid_native_job_42"`)) {
+		t.Fatalf("proxy lost the native ID: %s", outputID)
+	}
+	body, err := json.Marshal(map[string]string{"job_id": id, "native_id": "vid_native_job_42", "callback_url": callback.URL + "/callback?machine=1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	call("POST", "/jobs", `{"job_id":"legacy","callback_url":"`+callback.URL+`/callback?machine=1","params":{"prompt":"fixture"}}`, key, http.StatusConflict)
+	call("POST", "/jobs/watch", string(body), key, 202)
+	call("POST", "/jobs/watch", string(body), key, 200)
+	select {
+	case got := <-notified:
+		if got != id {
+			t.Fatalf("incorrect callback %q", got)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("no callback for the registered stock Tela job")
+	}
+	got := call("GET", "/jobs/"+id, "", key, 200)
+	if !bytes.Contains(got, []byte(`"native_artifact_path":"/v1/videos/vid_native_job_42/content"`)) {
+		t.Fatalf("missing native artifact path: %s", got)
+	}
+	if !bytes.Contains(got, []byte(`"elapsed_s":24.123,"completed_at":1780000000`)) {
+		t.Fatalf("missing exact native render boundaries: %s", got)
+	}
+	call("GET", "/jobs/"+id+"/artifact", "", key, 409)
+	if mediaCalls.Load() != 1 {
+		t.Fatal("watcher downloaded the artifact before notification")
+	}
+	if got := call("GET", "/v1/videos/vid_native_job_42/content", "", key, 200); string(got) != "MP4 bytes" {
+		t.Fatalf("proxy did not deliver the original artifact: %s", got)
+	}
+	if _, err := os.Stat(filepath.Join(s.jobDir(id), "artifact.mp4")); !os.IsNotExist(err) {
+		t.Fatal("direct content must not create an Orchestrator MP4")
 	}
 }
