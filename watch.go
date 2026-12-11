@@ -130,6 +130,10 @@ func (s *service) poll(j *job) error {
 		j.Error = "Tela job no longer exists"
 		return nil
 	}
+	if j.DirectArtifact && result.RenderStartedMs != nil && result.RenderEndedMs != nil &&
+		*result.RenderEndedMs >= *result.RenderStartedMs {
+		j.RenderStartedMs, j.RenderEndedMs = result.RenderStartedMs, result.RenderEndedMs
+	}
 	switch result.Status {
 	case "queued", "in_progress":
 		j.Status = result.Status

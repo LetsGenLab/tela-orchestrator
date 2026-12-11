@@ -352,7 +352,7 @@ func TestDirectVideoWatchSurvivesUnobservedSubmission(t *testing.T) {
 			w.WriteHeader(404)
 			return
 		}
-		respond(w, 200, map[string]string{"id": "vid_" + id, "status": "completed"})
+		respond(w, 200, map[string]any{"id": "vid_" + id, "status": "completed", "render_started_monotonic_ms": 10, "render_ended_monotonic_ms": 34})
 	}))
 	defer native.Close()
 	notified := make(chan string, 1)
@@ -408,6 +408,9 @@ func TestDirectVideoWatchSurvivesUnobservedSubmission(t *testing.T) {
 	got := call("GET", "/jobs/"+id, "", key, 200)
 	if !bytes.Contains(got, []byte(`"native_artifact_path":"/v1/videos/vid_`+id+`/content"`)) {
 		t.Fatalf("missing native artifact path: %s", got)
+	}
+	if !bytes.Contains(got, []byte(`"render_started_monotonic_ms":10,"render_ended_monotonic_ms":34`)) {
+		t.Fatalf("missing exact native render boundaries: %s", got)
 	}
 	call("GET", "/jobs/"+id+"/artifact", "", key, 409)
 	call("DELETE", "/jobs/watch/"+id, "", key, 409)

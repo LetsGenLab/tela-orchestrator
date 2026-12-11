@@ -28,13 +28,15 @@ type jobRequest struct {
 }
 
 type jobView struct {
-	ID             string   `json:"job_id"`
-	Type           string   `json:"type"`
-	Status         string   `json:"status"`
-	Error          string   `json:"error,omitempty"`
-	Artifact       string   `json:"artifact_url,omitempty"`
-	NativeArtifact string   `json:"native_artifact_path,omitempty"`
-	ElapsedS       *float64 `json:"elapsed_s,omitempty"`
+	ID              string   `json:"job_id"`
+	Type            string   `json:"type"`
+	Status          string   `json:"status"`
+	Error           string   `json:"error,omitempty"`
+	Artifact        string   `json:"artifact_url,omitempty"`
+	NativeArtifact  string   `json:"native_artifact_path,omitempty"`
+	ElapsedS        *float64 `json:"elapsed_s,omitempty"`
+	RenderStartedMs *int64   `json:"render_started_monotonic_ms,omitempty"`
+	RenderEndedMs   *int64   `json:"render_ended_monotonic_ms,omitempty"`
 }
 
 type job struct {
@@ -447,10 +449,12 @@ func (s *service) resume() error {
 }
 
 type telaVideo struct {
-	ID       string   `json:"id"`
-	Status   string   `json:"status"`
-	ElapsedS *float64 `json:"elapsed_s"`
-	Error    struct {
+	ID              string   `json:"id"`
+	Status          string   `json:"status"`
+	ElapsedS        *float64 `json:"elapsed_s"`
+	RenderStartedMs *int64   `json:"render_started_monotonic_ms"`
+	RenderEndedMs   *int64   `json:"render_ended_monotonic_ms"`
+	Error           struct {
 		Message string `json:"message"`
 	} `json:"error"`
 }
