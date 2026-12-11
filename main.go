@@ -12,6 +12,8 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"net/http/httputil"
+	"net/url"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -125,6 +127,18 @@ func newService(ctx context.Context, root, key, telaURL string) (*service, error
 
 func (s *service) routes() http.Handler {
 	mux := http.NewServeMux()
+	native, _ := url.Parse(s.telaURL)
+	proxy := httputil.NewSingleHostReverseProxy(native)
+	proxy.Transport = s.tela.Transport
+	direct := func(w http.ResponseWriter, r *http.Request) {
+		if !s.directVideoArtifact {
+			http.NotFound(w, r)
+			return
+		}
+		proxy.ServeHTTP(w, r)
+	}
+	mux.HandleFunc("POST /v1/videos", direct)
+	mux.HandleFunc("GET /v1/videos/{id}/content", direct)
 	mux.HandleFunc("POST /files", s.upload)
 	mux.HandleFunc("DELETE /files/{id}", s.deleteFile)
 	mux.HandleFunc("POST /jobs", s.createJob)

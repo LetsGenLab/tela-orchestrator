@@ -339,15 +339,26 @@ func TestDirectVideoWatchUsesRecordedNativeReceipt(t *testing.T) {
 	const key = "Bearer fixture-key"
 	var mediaCalls atomic.Int32
 	native := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodGet || r.URL.Path != "/v1/videos/vid_native_job_42" {
-			mediaCalls.Add(1)
-			w.WriteHeader(404)
-			return
-		}
 		if r.Header.Get("Authorization") != key {
-			t.Error("missing native status authorization")
+			t.Error("missing native authorization")
 		}
-		respond(w, 200, map[string]any{"id": "vid_native_job_42", "status": "completed", "completed_at": 1780000000, "elapsed_s": 24.123})
+		switch r.Method + " " + r.URL.Path {
+		case "POST /v1/videos":
+			mediaCalls.Add(1)
+			body, err := io.ReadAll(r.Body)
+			if err != nil || string(body) != "reference bytes" {
+				t.Errorf("invalid proxied upload: %q (%v)", body, err)
+			}
+			respond(w, 202, map[string]string{"id": "vid_native_job_42"})
+		case "GET /v1/videos/vid_native_job_42":
+			respond(w, 200, map[string]any{"id": "vid_native_job_42", "status": "completed", "completed_at": 1780000000, "elapsed_s": 24.123})
+		case "GET /v1/videos/vid_native_job_42/content":
+			mediaCalls.Add(1)
+			w.Header().Set("Content-Type", "video/mp4")
+			_, _ = io.WriteString(w, "MP4 bytes")
+		default:
+			w.WriteHeader(404)
+		}
 	}))
 	defer native.Close()
 	notified := make(chan string, 1)
@@ -379,6 +390,11 @@ func TestDirectVideoWatchUsesRecordedNativeReceipt(t *testing.T) {
 	}
 	call("GET", "/internal/native-auth", "", "", 401)
 	call("GET", "/internal/native-auth", "", key, 204)
+	call("POST", "/v1/videos", "reference bytes", "", 401)
+	outputID := call("POST", "/v1/videos", "reference bytes", key, 202)
+	if !bytes.Contains(outputID, []byte(`"id":"vid_native_job_42"`)) {
+		t.Fatalf("proxy lost the native ID: %s", outputID)
+	}
 	body, err := json.Marshal(map[string]string{"job_id": id, "native_id": "vid_native_job_42", "callback_url": callback.URL + "/callback?machine=1"})
 	if err != nil {
 		t.Fatal(err)
@@ -402,7 +418,13 @@ func TestDirectVideoWatchUsesRecordedNativeReceipt(t *testing.T) {
 		t.Fatalf("missing exact native render boundaries: %s", got)
 	}
 	call("GET", "/jobs/"+id+"/artifact", "", key, 409)
-	if mediaCalls.Load() != 0 {
-		t.Fatal("watcher handled a media request")
+	if mediaCalls.Load() != 1 {
+		t.Fatal("watcher downloaded the artifact before notification")
+	}
+	if got := call("GET", "/v1/videos/vid_native_job_42/content", "", key, 200); string(got) != "MP4 bytes" {
+		t.Fatalf("proxy did not deliver the original artifact: %s", got)
+	}
+	if _, err := os.Stat(filepath.Join(s.jobDir(id), "artifact.mp4")); !os.IsNotExist(err) {
+		t.Fatal("direct content must not create an Orchestrator MP4")
 	}
 }

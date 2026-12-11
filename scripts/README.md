@@ -36,24 +36,14 @@ Both profiles use Ref2VA INT8 with Euler sampling and the [CodecOPSD Ref2VA LoRA
 Weights are stored under `/workspace/tela-ref2va/models` and reused when provisioning runs again on the same storage. Logs are in `/workspace/tela-ref2va/logs/tela.log` and `/workspace/tela-ref2va/logs/orchestrator.log`.
 
 
-## Direct Machine video ingress
+## Direct Machine video on the existing Orchestrator address
 
-1. Keep the stock Tela listener on loopback. This setup uses its existing
-   multipart `POST /v1/videos` and `GET /v1/videos/{id}/content` routes.
-2. Include [nginx-direct-video.conf](nginx-direct-video.conf) in the GPU
-   origin's HTTPS server. Keep the current control routes pointed at
-   Orchestrator. The include uses port 18080 for Orchestrator and 8765 for
-   native Tela. Use the host's actual loopback ports. Nginx needs
-   `--with-http_auth_request_module`.
-3. Build and deploy support in the staging Machine Worker before setting
-   `TELA_ORCHESTRATOR_DIRECT_VIDEO_ARTIFACT=1` on that GPU host. On enable,
-   Machine video submissions go straight to native Tela. Orchestrator handles
-   watch registration, polling, callbacks, authorization, and cleanup commands.
-4. Confirm the public ingress rejects unauthenticated submission and content
-   requests. For an authenticated probe on an unused UUID, submit an empty
-   JSON body. Tela should reject the missing prompt without starting work.
-   Test the exact catalog workloads only within their approved budget.
+Update Orchestrator and set `TELA_ORCHESTRATOR_DIRECT_VIDEO_ARTIFACT=1` on
+the staging GPU host. Keep its existing public address, Bearer key and local
+Tela listener. The Orchestrator forwards `POST /v1/videos` and
+`GET /v1/videos/{id}/content` to stock Tela as streams. Its job watcher
+records the terminal state and notifies Lets Gen without downloading a copy.
 
-For rollback, stop new direct submissions and keep native content routes
-available until direct jobs settle and clean up. Drain direct jobs before
-restarting Tela because its active job registry is process-local.
+Deploy the staging Machine Worker before enabling direct mode on the host.
+When rolling back, wait for direct jobs to settle before turning off the
+setting so their content routes remain available for archive.

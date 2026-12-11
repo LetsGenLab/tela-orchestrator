@@ -77,8 +77,7 @@ Machine dispatch UUID, and the callback URL with `POST /jobs/watch`. The
 Orchestrator polls the native ID and forwards the terminal notification. A
 completed receipt includes `native_artifact_path` for direct download.
 
-See the [GPU ingress setup](scripts/README.md#direct-machine-video-ingress)
-for the two authenticated media routes and activation order.
+See the [host setup](scripts/README.md#direct-machine-video-on-the-existing-orchestrator-address). Both media requests stream through the existing authenticated address without an Orchestrator disk copy.
 
 For terminal video jobs, `elapsed_s` measures the time from when Tela starts executing the job until it finishes. Capture it before cleanup, or read the Orchestrator log by job ID afterward. It excludes queue time, callback delivery, and artifact transfer from Orchestrator to the caller.
 
