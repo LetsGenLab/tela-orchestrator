@@ -20,11 +20,13 @@ var jobIDPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$`)
 var modelPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,191}$`)
 
 type jobRequest struct {
-	ID       string                     `json:"job_id"`
-	Type     string                     `json:"type"`
-	Callback string                     `json:"callback_url"`
-	Inputs   []string                   `json:"inputs"`
-	Params   map[string]json.RawMessage `json:"params"`
+	ID         string                     `json:"job_id"`
+	Type       string                     `json:"type"`
+	Callback   string                     `json:"callback_url"`
+	Inputs     []string                   `json:"inputs"`
+	FirstFrame string                     `json:"first_frame"`
+	LastFrame  string                     `json:"last_frame"`
+	Params     map[string]json.RawMessage `json:"params"`
 }
 
 type jobView struct {
@@ -129,6 +131,14 @@ func (s *service) createJob(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, "at most 16 inputs are allowed")
 		return
 	}
+	if req.LastFrame != "" && req.FirstFrame == "" {
+		fail(w, 400, "last_frame requires first_frame")
+		return
+	}
+	if req.FirstFrame != "" && (req.Type != "video" || len(req.Inputs) != 0) {
+		fail(w, 400, "frame inputs require a video job without reference inputs")
+		return
+	}
 	var prompt string
 	if err := json.Unmarshal(req.Params["prompt"], &prompt); err != nil || strings.TrimSpace(prompt) == "" {
 		fail(w, 400, "params.prompt is required")
@@ -200,6 +210,21 @@ func (s *service) createJob(w http.ResponseWriter, r *http.Request) {
 			paths = append(paths, path)
 		}
 	}
+	var frames videoFrames
+	for i, frame := range []struct {
+		input string
+		path  *string
+	}{{req.FirstFrame, &frames.first}, {req.LastFrame, &frames.last}} {
+		if frame.input == "" {
+			continue
+		}
+		path, err := s.prepareInput(r.Context(), dir, i, frame.input)
+		if err != nil {
+			fail(w, 422, fmt.Sprintf("frame %d: %v", i+1, err))
+			return
+		}
+		*frame.path = path
+	}
 	j.Status = "submitting"
 	if j.Type == "image" {
 		j.Status = "in_progress"
@@ -214,7 +239,7 @@ func (s *service) createJob(w http.ResponseWriter, r *http.Request) {
 		respond(w, http.StatusAccepted, j.jobView)
 		return
 	}
-	s.submit(&j, req.Params, paths)
+	s.submit(&j, req.Params, paths, frames)
 	if err := s.saveJob(j); err != nil {
 		log.Printf("job %s: save Tela submission %s: %v", j.ID, j.TelaID, err)
 		fail(w, 500, "could not record Tela response")
@@ -224,11 +249,11 @@ func (s *service) createJob(w http.ResponseWriter, r *http.Request) {
 	respond(w, http.StatusAccepted, j.jobView)
 }
 
-func (s *service) submit(j *job, params map[string]json.RawMessage, refs []string) {
+func (s *service) submit(j *job, params map[string]json.RawMessage, refs []string, frames videoFrames) {
 	// The submission can outlive the caller's connection once the inputs are ready.
 	ctx, cancel := context.WithTimeout(s.ctx, 45*time.Second)
 	defer cancel()
-	resp, err := s.telaRender(ctx, "/v1/videos", params, refs)
+	resp, err := s.telaRender(ctx, "/v1/videos", params, refs, frames)
 	if err != nil {
 		unknownSubmission(j)
 		return

@@ -10,8 +10,13 @@ import (
 	"path/filepath"
 )
 
-func (s *service) telaRender(ctx context.Context, path string, params map[string]json.RawMessage, refs []string) (*http.Response, error) {
-	if len(refs) == 0 {
+type videoFrames struct {
+	first string
+	last  string
+}
+
+func (s *service) telaRender(ctx context.Context, path string, params map[string]json.RawMessage, refs []string, frames videoFrames) (*http.Response, error) {
+	if len(refs) == 0 && frames.first == "" {
 		body, err := json.Marshal(params)
 		if err != nil {
 			return nil, err
@@ -27,11 +32,11 @@ func (s *service) telaRender(ctx context.Context, path string, params map[string
 	}
 	req.Header.Set("Content-Type", form.FormDataContentType())
 	// The HTTP transport owns the reader and closes it if the request ends early.
-	go func() { _ = pipe.CloseWithError(writeTelaForm(form, params, refs)) }()
+	go func() { _ = pipe.CloseWithError(writeTelaForm(form, params, refs, frames)) }()
 	return s.tela.Do(req)
 }
 
-func writeTelaForm(form *multipart.Writer, params map[string]json.RawMessage, refs []string) error {
+func writeTelaForm(form *multipart.Writer, params map[string]json.RawMessage, refs []string, frames videoFrames) error {
 	for key, raw := range params {
 		if string(raw) == "null" {
 			continue
@@ -51,19 +56,33 @@ func writeTelaForm(form *multipart.Writer, params map[string]json.RawMessage, re
 		}
 	}
 	for _, ref := range refs {
-		part, err := form.CreateFormFile("refs", filepath.Base(ref))
-		if err != nil {
+		if err := writeTelaFile(form, "refs", ref); err != nil {
 			return err
 		}
-		file, err := os.Open(ref)
-		if err != nil {
+	}
+	if frames.first != "" {
+		if err := writeTelaFile(form, "first_frame", frames.first); err != nil {
 			return err
 		}
-		_, err = io.Copy(part, file)
-		file.Close()
-		if err != nil {
+	}
+	if frames.last != "" {
+		if err := writeTelaFile(form, "last_frame", frames.last); err != nil {
 			return err
 		}
 	}
 	return form.Close()
+}
+
+func writeTelaFile(form *multipart.Writer, field, path string) error {
+	part, err := form.CreateFormFile(field, filepath.Base(path))
+	if err != nil {
+		return err
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer file.Close()
+	_, err = io.Copy(part, file)
+	return err
 }
