@@ -17,7 +17,7 @@ func (s *service) renderImage(j job, params map[string]json.RawMessage, refs []s
 	}
 	params["response_format"] = json.RawMessage(`"b64_json"`)
 	params["output_format"] = json.RawMessage(`"png"`)
-	resp, err := s.telaRender(s.ctx, path, params, refs)
+	resp, err := s.telaRender(s.ctx, path, params, refs, videoFrames{})
 	if err != nil {
 		unknownSubmission(&j)
 	} else {
