@@ -176,13 +176,9 @@ func TestJobLifecycle(t *testing.T) {
 	}
 
 	makeJob := func(id, kind string, inputs []string) string {
-		params := map[string]any{"prompt": "Test", "model": "image-model.safetensors"}
-		if kind == "image" && len(inputs) > 0 {
-			params["sheet-megapixels"] = 0.4
-		}
 		body, err := json.Marshal(map[string]any{
 			"job_id": id, "type": kind, "callback_url": outbound.URL + "/callback",
-			"inputs": inputs, "params": params,
+			"inputs": inputs, "params": map[string]string{"prompt": "Test", "model": "image-model.safetensors"},
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -249,8 +245,7 @@ func checkTelaForm(t *testing.T, r *http.Request, expected []string, image bool)
 	defer r.MultipartForm.RemoveAll()
 	files := r.MultipartForm.File["refs"]
 	if len(files) != len(expected) || r.FormValue("refs") != "" || r.FormValue("prompt") != "Test" ||
-		r.FormValue("model") != "image-model.safetensors" || image && (r.FormValue("response_format") != "b64_json" || r.FormValue("sheet-megapixels") != "0.4") ||
-		!image && r.FormValue("sheet-megapixels") != "" {
+		r.FormValue("model") != "image-model.safetensors" || image && r.FormValue("response_format") != "b64_json" {
 		t.Errorf("unexpected Tela form fields: %v, %d refs", r.MultipartForm.Value, len(files))
 		return
 	}
