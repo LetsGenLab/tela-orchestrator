@@ -23,21 +23,13 @@ func (j job) callbackPending() bool {
 
 func (s *service) watch(j job) {
 	for !j.terminal() && s.ctx.Err() == nil {
-		if j.Status == "awaiting_submission" {
-			current, err := s.loadJob(j.ID)
-			if errors.Is(err, os.ErrNotExist) || err == nil && current.Generation != j.Generation {
-				return
-			}
-		}
 		next := j
 		if err := s.poll(&next); err != nil {
 			if s.ctx.Err() == nil {
 				log.Printf("job %s: %v", j.ID, err)
 			}
 		} else if next.jobView != j.jobView {
-			if err := s.saveWatchStatus(j, next); errors.Is(err, os.ErrNotExist) {
-				return
-			} else if err != nil {
+			if err := s.saveJob(next); err != nil {
 				log.Printf("job %s: save status: %v", j.ID, err)
 			} else {
 				j = next
@@ -73,21 +65,6 @@ func (s *service) watch(j job) {
 	}
 }
 
-func (s *service) saveWatchStatus(previous, next job) error {
-	if previous.Status == "awaiting_submission" {
-		s.mu.Lock()
-		defer s.mu.Unlock()
-		current, err := s.loadJob(previous.ID)
-		if err != nil {
-			return err
-		}
-		if current.Generation != previous.Generation {
-			return os.ErrNotExist
-		}
-	}
-	return s.saveJob(next)
-}
-
 func wait(ctx context.Context, delay time.Duration) bool {
 	timer := time.NewTimer(delay)
 	defer timer.Stop()
@@ -119,9 +96,6 @@ func (s *service) poll(j *job) error {
 	if err != nil {
 		return err
 	}
-	if !found && j.Status == "awaiting_submission" {
-		return nil
-	}
 	if j.DirectArtifact && (!found || result.ID != j.TelaID) {
 		return errors.New("Tela job status is unavailable")
 	}
@@ -130,9 +104,8 @@ func (s *service) poll(j *job) error {
 		j.Error = "Tela job no longer exists"
 		return nil
 	}
-	if j.DirectArtifact && result.RenderStartedMs != nil && result.RenderEndedMs != nil &&
-		*result.RenderEndedMs >= *result.RenderStartedMs {
-		j.RenderStartedMs, j.RenderEndedMs = result.RenderStartedMs, result.RenderEndedMs
+	if j.DirectArtifact {
+		j.CompletedAt = result.CompletedAt
 	}
 	switch result.Status {
 	case "queued", "in_progress":

@@ -136,7 +136,6 @@ func (s *service) routes() http.Handler {
 		}
 		w.WriteHeader(http.StatusNoContent)
 	})
-	mux.HandleFunc("DELETE /jobs/watch/{id}", s.cancelVideoWatch)
 	mux.HandleFunc("GET /jobs/{id}", s.getJob)
 	mux.HandleFunc("GET /jobs/{id}/artifact", s.getArtifact)
 	mux.HandleFunc("DELETE /jobs/{id}", s.deleteJob)

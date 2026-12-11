@@ -28,15 +28,14 @@ type jobRequest struct {
 }
 
 type jobView struct {
-	ID              string   `json:"job_id"`
-	Type            string   `json:"type"`
-	Status          string   `json:"status"`
-	Error           string   `json:"error,omitempty"`
-	Artifact        string   `json:"artifact_url,omitempty"`
-	NativeArtifact  string   `json:"native_artifact_path,omitempty"`
-	ElapsedS        *float64 `json:"elapsed_s,omitempty"`
-	RenderStartedMs *int64   `json:"render_started_monotonic_ms,omitempty"`
-	RenderEndedMs   *int64   `json:"render_ended_monotonic_ms,omitempty"`
+	ID             string   `json:"job_id"`
+	Type           string   `json:"type"`
+	Status         string   `json:"status"`
+	Error          string   `json:"error,omitempty"`
+	Artifact       string   `json:"artifact_url,omitempty"`
+	NativeArtifact string   `json:"native_artifact_path,omitempty"`
+	ElapsedS       *float64 `json:"elapsed_s,omitempty"`
+	CompletedAt    *int64   `json:"completed_at,omitempty"`
 }
 
 type job struct {
@@ -114,11 +113,12 @@ func (s *service) registerVideoWatch(w http.ResponseWriter, r *http.Request) {
 	}
 	var req struct {
 		ID       string `json:"job_id"`
+		NativeID string `json:"native_id"`
 		Callback string `json:"callback_url"`
 	}
 	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096))
 	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&req); err != nil || decoder.Decode(new(any)) != io.EOF || !dispatchIDPattern.MatchString(req.ID) {
+	if err := decoder.Decode(&req); err != nil || decoder.Decode(new(any)) != io.EOF || !dispatchIDPattern.MatchString(req.ID) || !strings.HasPrefix(req.NativeID, "vid_") || !jobIDPattern.MatchString(req.NativeID) {
 		fail(w, 400, "invalid direct video watch")
 		return
 	}
@@ -128,8 +128,8 @@ func (s *service) registerVideoWatch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	j := job{
-		jobView:    jobView{ID: req.ID, Type: "video", Status: "awaiting_submission"},
-		Generation: randomID(), Callback: req.Callback, TelaID: "vid_" + req.ID, DirectArtifact: true,
+		jobView:    jobView{ID: req.ID, Type: "video", Status: "queued"},
+		Generation: randomID(), Callback: req.Callback, TelaID: req.NativeID, DirectArtifact: true,
 	}
 	dir := s.jobDir(j.ID)
 	s.mu.Lock()
@@ -137,7 +137,7 @@ func (s *service) registerVideoWatch(w http.ResponseWriter, r *http.Request) {
 	if errors.Is(err, os.ErrExist) {
 		existing, readErr := s.loadJob(j.ID)
 		s.mu.Unlock()
-		if readErr != nil || existing.TelaID != j.TelaID || existing.Callback != j.Callback {
+		if readErr != nil || !existing.DirectArtifact || existing.TelaID != j.TelaID || existing.Callback != j.Callback {
 			fail(w, http.StatusConflict, "direct video watch identity differs")
 			return
 		}
@@ -157,25 +157,6 @@ func (s *service) registerVideoWatch(w http.ResponseWriter, r *http.Request) {
 	}
 	go s.watch(j)
 	respond(w, http.StatusAccepted, j.jobView)
-}
-
-func (s *service) cancelVideoWatch(w http.ResponseWriter, r *http.Request) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	j, err := s.loadJob(r.PathValue("id"))
-	if errors.Is(err, os.ErrNotExist) {
-		w.WriteHeader(http.StatusNoContent)
-		return
-	}
-	if err != nil || j.Status != "awaiting_submission" || !j.DirectArtifact {
-		fail(w, http.StatusConflict, "video watch is active")
-		return
-	}
-	if err := os.RemoveAll(s.jobDir(j.ID)); err != nil {
-		fail(w, 500, "could not remove video watch")
-		return
-	}
-	w.WriteHeader(http.StatusNoContent)
 }
 
 func (s *service) createJob(w http.ResponseWriter, r *http.Request) {
@@ -449,12 +430,11 @@ func (s *service) resume() error {
 }
 
 type telaVideo struct {
-	ID              string   `json:"id"`
-	Status          string   `json:"status"`
-	ElapsedS        *float64 `json:"elapsed_s"`
-	RenderStartedMs *int64   `json:"render_started_monotonic_ms"`
-	RenderEndedMs   *int64   `json:"render_ended_monotonic_ms"`
-	Error           struct {
+	ID          string   `json:"id"`
+	Status      string   `json:"status"`
+	ElapsedS    *float64 `json:"elapsed_s"`
+	CompletedAt *int64   `json:"completed_at"`
+	Error       struct {
 		Message string `json:"message"`
 	} `json:"error"`
 }

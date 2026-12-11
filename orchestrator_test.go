@@ -334,13 +334,12 @@ func TestCallbackRetryLimitSurvivesRestart(t *testing.T) {
 	}
 }
 
-func TestDirectVideoWatchSurvivesUnobservedSubmission(t *testing.T) {
+func TestDirectVideoWatchUsesRecordedNativeReceipt(t *testing.T) {
 	const id = "01234567-0123-4567-abcd-0123456789ab"
 	const key = "Bearer fixture-key"
-	var nativeAccepted atomic.Bool
 	var mediaCalls atomic.Int32
 	native := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodGet || r.URL.Path != "/v1/videos/vid_"+id {
+		if r.Method != http.MethodGet || r.URL.Path != "/v1/videos/vid_native_job_42" {
 			mediaCalls.Add(1)
 			w.WriteHeader(404)
 			return
@@ -348,11 +347,7 @@ func TestDirectVideoWatchSurvivesUnobservedSubmission(t *testing.T) {
 		if r.Header.Get("Authorization") != key {
 			t.Error("missing native status authorization")
 		}
-		if !nativeAccepted.Load() {
-			w.WriteHeader(404)
-			return
-		}
-		respond(w, 200, map[string]any{"id": "vid_" + id, "status": "completed", "render_started_monotonic_ms": 10, "render_ended_monotonic_ms": 34})
+		respond(w, 200, map[string]any{"id": "vid_native_job_42", "status": "completed", "completed_at": 1780000000, "elapsed_s": 24.123})
 	}))
 	defer native.Close()
 	notified := make(chan string, 1)
@@ -384,36 +379,29 @@ func TestDirectVideoWatchSurvivesUnobservedSubmission(t *testing.T) {
 	}
 	call("GET", "/internal/native-auth", "", "", 401)
 	call("GET", "/internal/native-auth", "", key, 204)
-	body, err := json.Marshal(map[string]string{"job_id": id, "callback_url": callback.URL + "/callback?machine=1"})
+	body, err := json.Marshal(map[string]string{"job_id": id, "native_id": "vid_native_job_42", "callback_url": callback.URL + "/callback?machine=1"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	legacy := strings.TrimSuffix(string(body), "}") + `,"params":{"prompt":"fixture"}}`
-	call("POST", "/jobs", legacy, key, http.StatusConflict)
+	call("POST", "/jobs", `{"job_id":"legacy","callback_url":"`+callback.URL+`/callback?machine=1","params":{"prompt":"fixture"}}`, key, http.StatusConflict)
 	call("POST", "/jobs/watch", string(body), key, 202)
 	call("POST", "/jobs/watch", string(body), key, 200)
-	pending := call("GET", "/jobs/"+id, "", key, 200)
-	if !bytes.Contains(pending, []byte(`"status":"awaiting_submission"`)) {
-		t.Fatalf("missing native job retired the watch: %s", pending)
-	}
-	nativeAccepted.Store(true)
 	select {
 	case got := <-notified:
 		if got != id {
 			t.Fatalf("incorrect callback %q", got)
 		}
 	case <-time.After(5 * time.Second):
-		t.Fatal("no callback after native submit with missing HTTP acknowledgement")
+		t.Fatal("no callback for the registered stock Tela job")
 	}
 	got := call("GET", "/jobs/"+id, "", key, 200)
-	if !bytes.Contains(got, []byte(`"native_artifact_path":"/v1/videos/vid_`+id+`/content"`)) {
+	if !bytes.Contains(got, []byte(`"native_artifact_path":"/v1/videos/vid_native_job_42/content"`)) {
 		t.Fatalf("missing native artifact path: %s", got)
 	}
-	if !bytes.Contains(got, []byte(`"render_started_monotonic_ms":10,"render_ended_monotonic_ms":34`)) {
+	if !bytes.Contains(got, []byte(`"elapsed_s":24.123,"completed_at":1780000000`)) {
 		t.Fatalf("missing exact native render boundaries: %s", got)
 	}
 	call("GET", "/jobs/"+id+"/artifact", "", key, 409)
-	call("DELETE", "/jobs/watch/"+id, "", key, 409)
 	if mediaCalls.Load() != 0 {
 		t.Fatal("watcher handled a media request")
 	}

@@ -71,15 +71,11 @@ The service checks active video jobs against local Tela once per second between 
 
 On callback, fetch the job status. For a completed job, download its artifact with the same Bearer token, then delete the job once the download is safe. Use a new job ID for a new render. If the status is `submission_unknown`, Tela's acceptance could not be confirmed. The service preserves that status across restart and avoids submitting again automatically.
 
-For direct Machine video, register the dispatch UUID and callback URL with
-`POST /jobs/watch` before making the native `PUT /v1/videos/vid_{dispatch_uuid}`.
-The native request carries the multipart render settings and reference files.
-The watcher sees that exact ID even if the native submission response is lost.
-A completed job receipt includes `native_artifact_path` for direct download
-from Tela. The Orchestrator's artifact endpoint returns `409` for direct jobs.
-A missing native job status leaves the watch pending. Use
-`DELETE /jobs/watch/{id}` to remove a pending watch after a definite submission
-rejection. Keep native output available until the application requests cleanup.
+For direct Machine video, send multipart references and render settings to
+stock Tela at `POST /v1/videos`. Register the returned native video ID, the
+Machine dispatch UUID, and the callback URL with `POST /jobs/watch`. The
+Orchestrator polls the native ID and forwards the terminal notification. A
+completed receipt includes `native_artifact_path` for direct download.
 
 See the [GPU ingress setup](scripts/README.md#direct-machine-video-ingress)
 for the two authenticated media routes and activation order.

@@ -38,9 +38,8 @@ Weights are stored under `/workspace/tela-ref2va/models` and reused when provisi
 
 ## Direct Machine video ingress
 
-1. Install the Tela build that supports `PUT /v1/videos/vid_{dispatch_uuid}`
-   and keep its listener on loopback. Set `--api-key-file` or `TELA_API_KEY`
-   to the same secret the local Orchestrator uses. Restart in a drained window.
+1. Keep the stock Tela listener on loopback. This setup uses its existing
+   multipart `POST /v1/videos` and `GET /v1/videos/{id}/content` routes.
 2. Include [nginx-direct-video.conf](nginx-direct-video.conf) in the GPU
    origin's HTTPS server. Keep the current control routes pointed at
    Orchestrator. The include uses port 18080 for Orchestrator and 8765 for
