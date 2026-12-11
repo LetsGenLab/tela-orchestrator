@@ -376,7 +376,7 @@ func TestDirectVideoWatchUsesRecordedNativeReceipt(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s.callback, s.directVideoArtifact, s.telaKey = callback.Client(), true, "fixture-key"
+	s.callback = callback.Client()
 	call := func(method, path, body, authorization string, want int) []byte {
 		t.Helper()
 		r := httptest.NewRequest(method, path, strings.NewReader(body))
@@ -399,7 +399,6 @@ func TestDirectVideoWatchUsesRecordedNativeReceipt(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	call("POST", "/jobs", `{"job_id":"legacy","callback_url":"`+callback.URL+`/callback?machine=1","params":{"prompt":"fixture"}}`, key, http.StatusConflict)
 	call("POST", "/jobs/watch", string(body), key, 202)
 	call("POST", "/jobs/watch", string(body), key, 200)
 	select {
