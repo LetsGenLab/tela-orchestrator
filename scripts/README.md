@@ -34,3 +34,27 @@ Send requests to `http://127.0.0.1:18080` through the tunnel. See the [Orchestra
 Both profiles use Ref2VA INT8 with Euler sampling and the [CodecOPSD Ref2VA LoRA](https://huggingface.co/HikariDawn/CodecOPSD-H3-Ref2VA/resolve/main/codecopsd_minimax_h3_ref2va.safetensors). PiFlow compatibility with this checkpoint has not been verified.
 
 Weights are stored under `/workspace/tela-ref2va/models` and reused when provisioning runs again on the same storage. Logs are in `/workspace/tela-ref2va/logs/tela.log` and `/workspace/tela-ref2va/logs/orchestrator.log`.
+
+
+## Direct Machine video ingress
+
+1. Install the Tela build that supports `PUT /v1/videos/vid_{dispatch_uuid}`
+   and keep its listener on loopback. Set `--api-key-file` or `TELA_API_KEY`
+   to the same secret the local Orchestrator uses. Restart in a drained window.
+2. Include [nginx-direct-video.conf](nginx-direct-video.conf) in the GPU
+   origin's HTTPS server. Keep the current control routes pointed at
+   Orchestrator. The include uses port 18080 for Orchestrator and 8765 for
+   native Tela. Use the host's actual loopback ports. Nginx needs
+   `--with-http_auth_request_module`.
+3. Build and deploy support in the staging Machine Worker before setting
+   `TELA_ORCHESTRATOR_DIRECT_VIDEO_ARTIFACT=1` on that GPU host. On enable,
+   Machine video submissions go straight to native Tela. Orchestrator handles
+   watch registration, polling, callbacks, authorization, and cleanup commands.
+4. Confirm the public ingress rejects unauthenticated submission and content
+   requests. For an authenticated probe on an unused UUID, submit an empty
+   JSON body. Tela should reject the missing prompt without starting work.
+   Test the exact catalog workloads only within their approved budget.
+
+For rollback, stop new direct submissions and keep native content routes
+available until direct jobs settle and clean up. Drain direct jobs before
+restarting Tela because its active job registry is process-local.

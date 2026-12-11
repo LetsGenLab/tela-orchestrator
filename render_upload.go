@@ -26,6 +26,9 @@ func (s *service) telaRender(ctx context.Context, path string, params map[string
 		return nil, err
 	}
 	req.Header.Set("Content-Type", form.FormDataContentType())
+	if s.telaKey != "" {
+		req.Header.Set("Authorization", "Bearer "+s.telaKey)
+	}
 	// The HTTP transport owns the reader and closes it if the request ends early.
 	go func() { _ = pipe.CloseWithError(writeTelaForm(form, params, refs)) }()
 	return s.tela.Do(req)

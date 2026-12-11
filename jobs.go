@@ -28,12 +28,13 @@ type jobRequest struct {
 }
 
 type jobView struct {
-	ID       string   `json:"job_id"`
-	Type     string   `json:"type"`
-	Status   string   `json:"status"`
-	Error    string   `json:"error,omitempty"`
-	Artifact string   `json:"artifact_url,omitempty"`
-	ElapsedS *float64 `json:"elapsed_s,omitempty"`
+	ID             string   `json:"job_id"`
+	Type           string   `json:"type"`
+	Status         string   `json:"status"`
+	Error          string   `json:"error,omitempty"`
+	Artifact       string   `json:"artifact_url,omitempty"`
+	NativeArtifact string   `json:"native_artifact_path,omitempty"`
+	ElapsedS       *float64 `json:"elapsed_s,omitempty"`
 }
 
 type job struct {
@@ -43,6 +44,7 @@ type job struct {
 	Callback         string `json:"callback_url"`
 	CallbackAttempts int    `json:"callback_attempts,omitempty"`
 	Notified         bool   `json:"notified,omitempty"`
+	DirectArtifact   bool   `json:"direct_artifact,omitempty"`
 }
 
 func (j job) terminal() bool {
@@ -101,6 +103,79 @@ func (s *service) saveJob(j job) error {
 // Only pass render settings. All filesystem inputs are resolved by the service.
 const renderParams = " prompt model negative_prompt prompt_neg size width height frames seconds seed steps cfg guidance_scale sampler audio crf pix_fmt quant remake pins keyframe_until window_frames window_overlap window_rope window_blend vram_budget gpu_limit "
 
+var dispatchIDPattern = regexp.MustCompile(`^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$`)
+
+func (s *service) registerVideoWatch(w http.ResponseWriter, r *http.Request) {
+	if !s.directVideoArtifact {
+		fail(w, http.StatusNotFound, "direct video jobs are unavailable")
+		return
+	}
+	var req struct {
+		ID       string `json:"job_id"`
+		Callback string `json:"callback_url"`
+	}
+	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&req); err != nil || decoder.Decode(new(any)) != io.EOF || !dispatchIDPattern.MatchString(req.ID) {
+		fail(w, 400, "invalid direct video watch")
+		return
+	}
+	callback, err := httpURL(req.Callback)
+	if err != nil || callback.Query().Get("machine") != "1" {
+		fail(w, 400, "invalid Machine callback URL")
+		return
+	}
+	j := job{
+		jobView:    jobView{ID: req.ID, Type: "video", Status: "awaiting_submission"},
+		Generation: randomID(), Callback: req.Callback, TelaID: "vid_" + req.ID, DirectArtifact: true,
+	}
+	dir := s.jobDir(j.ID)
+	s.mu.Lock()
+	err = os.Mkdir(dir, 0700)
+	if errors.Is(err, os.ErrExist) {
+		existing, readErr := s.loadJob(j.ID)
+		s.mu.Unlock()
+		if readErr != nil || existing.TelaID != j.TelaID || existing.Callback != j.Callback {
+			fail(w, http.StatusConflict, "direct video watch identity differs")
+			return
+		}
+		respond(w, 200, existing.jobView)
+		return
+	}
+	if err == nil {
+		err = s.saveJob(j)
+		if err != nil {
+			_ = os.RemoveAll(dir)
+		}
+	}
+	s.mu.Unlock()
+	if err != nil {
+		fail(w, 500, "could not record video watch")
+		return
+	}
+	go s.watch(j)
+	respond(w, http.StatusAccepted, j.jobView)
+}
+
+func (s *service) cancelVideoWatch(w http.ResponseWriter, r *http.Request) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	j, err := s.loadJob(r.PathValue("id"))
+	if errors.Is(err, os.ErrNotExist) {
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	if err != nil || j.Status != "awaiting_submission" || !j.DirectArtifact {
+		fail(w, http.StatusConflict, "video watch is active")
+		return
+	}
+	if err := os.RemoveAll(s.jobDir(j.ID)); err != nil {
+		fail(w, 500, "could not remove video watch")
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
 func (s *service) createJob(w http.ResponseWriter, r *http.Request) {
 	r.Body = http.MaxBytesReader(w, r.Body, 64<<10)
 	decoder := json.NewDecoder(r.Body)
@@ -121,8 +196,13 @@ func (s *service) createJob(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, "type must be image or video")
 		return
 	}
-	if _, err := httpURL(req.Callback); err != nil {
+	callback, err := httpURL(req.Callback)
+	if err != nil {
 		fail(w, 400, "callback_url must be a public HTTP(S) URL")
+		return
+	}
+	if s.directVideoArtifact && req.Type == "video" && callback.Query().Get("machine") == "1" {
+		fail(w, http.StatusConflict, "Machine video requires direct submission")
 		return
 	}
 	if len(req.Inputs) > 16 {
@@ -154,7 +234,7 @@ func (s *service) createJob(w http.ResponseWriter, r *http.Request) {
 	}
 	dir := s.jobDir(j.ID)
 	s.mu.Lock()
-	err := os.Mkdir(dir, 0700)
+	err = os.Mkdir(dir, 0700)
 	if errors.Is(err, os.ErrExist) {
 		existing, readErr := s.loadJob(j.ID)
 		s.mu.Unlock()
@@ -287,6 +367,10 @@ func (s *service) getArtifact(w http.ResponseWriter, r *http.Request) {
 		fail(w, 409, "artifact is not ready")
 		return
 	}
+	if j.DirectArtifact {
+		fail(w, http.StatusConflict, "use the native artifact path from the job receipt")
+		return
+	}
 	name, mediaType := j.artifactFile()
 	w.Header().Set("Content-Type", mediaType)
 	http.ServeFile(w, r, filepath.Join(s.jobDir(j.ID), name))
@@ -386,6 +470,9 @@ func (s *service) telaHTTP(ctx context.Context, method, path string, body []byte
 	}
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
+	}
+	if s.telaKey != "" {
+		req.Header.Set("Authorization", "Bearer "+s.telaKey)
 	}
 	return s.tela.Do(req)
 }

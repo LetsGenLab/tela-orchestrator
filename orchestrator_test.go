@@ -81,6 +81,7 @@ func TestWorkspaceLockIsExclusive(t *testing.T) {
 
 func TestJobLifecycle(t *testing.T) {
 	var videoSubmissions atomic.Int32
+	var videoArtifactReads atomic.Int32
 	var videoDeletes atomic.Int32
 	png := []byte("\x89PNG\r\n\x1a\nfixture")
 	tela := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -90,8 +91,9 @@ func TestJobLifecycle(t *testing.T) {
 			checkTelaForm(t, r, []string{"upload bytes", "download bytes"}, false)
 			respond(w, 202, map[string]string{"id": "vid_test"})
 		case "GET /v1/videos/vid_test":
-			respond(w, 200, map[string]any{"status": "completed", "elapsed_s": 12.345})
+			respond(w, 200, map[string]any{"id": "vid_test", "status": "completed", "elapsed_s": 12.345})
 		case "GET /v1/videos/vid_test/content":
+			videoArtifactReads.Add(1)
 			_, _ = io.WriteString(w, "MP4 fixture")
 		case "DELETE /v1/videos/vid_test":
 			videoDeletes.Add(1)
@@ -177,7 +179,7 @@ func TestJobLifecycle(t *testing.T) {
 
 	makeJob := func(id, kind string, inputs []string) string {
 		body, err := json.Marshal(map[string]any{
-			"job_id": id, "type": kind, "callback_url": outbound.URL + "/callback",
+			"job_id": id, "type": kind, "callback_url": outbound.URL + "/callback?machine=1",
 			"inputs": inputs, "params": map[string]string{"prompt": "Test", "model": "image-model.safetensors"},
 		})
 		if err != nil {
@@ -225,6 +227,9 @@ func TestJobLifecycle(t *testing.T) {
 		artifact := request("GET", view.Artifact, "", "", key, 200)
 		if artifact.Body.String() != tc.artifact || artifact.Header().Get("Content-Type") != tc.mime {
 			t.Fatalf("wrong %s artifact: %v", tc.id, artifact.Header())
+		}
+		if tc.id == "video" && videoArtifactReads.Load() != 1 {
+			t.Fatal("legacy watcher must copy the video before notifying")
 		}
 		request("DELETE", jobPath, "", "", key, 204)
 		request("DELETE", jobPath, "", "", key, 204)
@@ -326,5 +331,87 @@ func TestCallbackRetryLimitSurvivesRestart(t *testing.T) {
 		if err != nil || stored.Notified || stored.CallbackAttempts != want || requests.Load() != int32(want) {
 			t.Fatalf("restart %d: attempts=%d requests=%d notified=%v err=%v", attempt, stored.CallbackAttempts, requests.Load(), stored.Notified, err)
 		}
+	}
+}
+
+func TestDirectVideoWatchSurvivesUnobservedSubmission(t *testing.T) {
+	const id = "01234567-0123-4567-abcd-0123456789ab"
+	const key = "Bearer fixture-key"
+	var nativeAccepted atomic.Bool
+	var mediaCalls atomic.Int32
+	native := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != "/v1/videos/vid_"+id {
+			mediaCalls.Add(1)
+			w.WriteHeader(404)
+			return
+		}
+		if r.Header.Get("Authorization") != key {
+			t.Error("missing native status authorization")
+		}
+		if !nativeAccepted.Load() {
+			w.WriteHeader(404)
+			return
+		}
+		respond(w, 200, map[string]string{"id": "vid_" + id, "status": "completed"})
+	}))
+	defer native.Close()
+	notified := make(chan string, 1)
+	callback := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]string
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		notified <- body["job_id"]
+		w.WriteHeader(204)
+	}))
+	defer callback.Close()
+
+	ctx, stop := context.WithCancel(context.Background())
+	defer stop()
+	s, err := newService(ctx, t.TempDir(), "fixture-key", native.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.callback, s.directVideoArtifact, s.telaKey = callback.Client(), true, "fixture-key"
+	call := func(method, path, body, authorization string, want int) []byte {
+		t.Helper()
+		r := httptest.NewRequest(method, path, strings.NewReader(body))
+		r.Header.Set("Authorization", authorization)
+		w := httptest.NewRecorder()
+		s.routes().ServeHTTP(w, r)
+		if w.Code != want {
+			t.Fatalf("%s %s: got %d, want %d: %s", method, path, w.Code, want, w.Body)
+		}
+		return w.Body.Bytes()
+	}
+	call("GET", "/internal/native-auth", "", "", 401)
+	call("GET", "/internal/native-auth", "", key, 204)
+	body, err := json.Marshal(map[string]string{"job_id": id, "callback_url": callback.URL + "/callback?machine=1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacy := strings.TrimSuffix(string(body), "}") + `,"params":{"prompt":"fixture"}}`
+	call("POST", "/jobs", legacy, key, http.StatusConflict)
+	call("POST", "/jobs/watch", string(body), key, 202)
+	call("POST", "/jobs/watch", string(body), key, 200)
+	pending := call("GET", "/jobs/"+id, "", key, 200)
+	if !bytes.Contains(pending, []byte(`"status":"awaiting_submission"`)) {
+		t.Fatalf("missing native job retired the watch: %s", pending)
+	}
+	nativeAccepted.Store(true)
+	select {
+	case got := <-notified:
+		if got != id {
+			t.Fatalf("incorrect callback %q", got)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("no callback after native submit with missing HTTP acknowledgement")
+	}
+	got := call("GET", "/jobs/"+id, "", key, 200)
+	if !bytes.Contains(got, []byte(`"native_artifact_path":"/v1/videos/vid_`+id+`/content"`)) {
+		t.Fatalf("missing native artifact path: %s", got)
+	}
+	call("GET", "/jobs/"+id+"/artifact", "", key, 409)
+	call("DELETE", "/jobs/watch/"+id, "", key, 409)
+	if mediaCalls.Load() != 0 {
+		t.Fatal("watcher handled a media request")
 	}
 }

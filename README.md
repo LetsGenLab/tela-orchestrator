@@ -26,6 +26,7 @@ $env:TELA_ORCHESTRATOR_KEY = 'replace-with-a-random-secret'
 | --- | --- |
 | `TELA_ORCHESTRATOR_KEY` | Required at startup and for file and job API requests |
 | `TELA_ORCHESTRATOR_WORKSPACE` | Directory for uploads, job state, and artifacts. Defaults to `.tela-orcehstrator/` relative to the working directory. |
+| `TELA_ORCHESTRATOR_DIRECT_VIDEO_ARTIFACT` | Set to `1` on a Machine video host with direct native video routes. Machine video watches publish terminal status before artifact transfer. |
 
 The service listens on `127.0.0.1:8080` by default. Use `-listen` to change the address and `-tela-port` to change Tela's local port. Both processes need access to the same workspace paths. Use HTTPS at the reverse proxy for remote callers.
 
@@ -69,6 +70,19 @@ Send a job with a unique `job_id`, a public `callback_url`, and a `params` objec
 The service checks active video jobs against local Tela once per second between responses. Image jobs run in the background through Tela's synchronous image API. When a job reaches a terminal state, the service sends a JSON POST to `callback_url` with `{"job_id":"video_123"}`. Return a 2xx response to acknowledge delivery. Failed deliveries and acknowledgements containing `{"status":"pending"}` are retried every 30 seconds, up to three retries after the initial attempt. The attempt count is saved with the job and survives restarts. Callbacks can be delivered more than once. The inbound Bearer token stays on this server.
 
 On callback, fetch the job status. For a completed job, download its artifact with the same Bearer token, then delete the job once the download is safe. Use a new job ID for a new render. If the status is `submission_unknown`, Tela's acceptance could not be confirmed. The service preserves that status across restart and avoids submitting again automatically.
+
+For direct Machine video, register the dispatch UUID and callback URL with
+`POST /jobs/watch` before making the native `PUT /v1/videos/vid_{dispatch_uuid}`.
+The native request carries the multipart render settings and reference files.
+The watcher sees that exact ID even if the native submission response is lost.
+A completed job receipt includes `native_artifact_path` for direct download
+from Tela. The Orchestrator's artifact endpoint returns `409` for direct jobs.
+A missing native job status leaves the watch pending. Use
+`DELETE /jobs/watch/{id}` to remove a pending watch after a definite submission
+rejection. Keep native output available until the application requests cleanup.
+
+See the [GPU ingress setup](scripts/README.md#direct-machine-video-ingress)
+for the two authenticated media routes and activation order.
 
 For terminal video jobs, `elapsed_s` measures the time from when Tela starts executing the job until it finishes. Capture it before cleanup, or read the Orchestrator log by job ID afterward. It excludes queue time, callback delivery, and artifact transfer from Orchestrator to the caller.
 

@@ -23,13 +23,21 @@ func (j job) callbackPending() bool {
 
 func (s *service) watch(j job) {
 	for !j.terminal() && s.ctx.Err() == nil {
+		if j.Status == "awaiting_submission" {
+			current, err := s.loadJob(j.ID)
+			if errors.Is(err, os.ErrNotExist) || err == nil && current.Generation != j.Generation {
+				return
+			}
+		}
 		next := j
 		if err := s.poll(&next); err != nil {
 			if s.ctx.Err() == nil {
 				log.Printf("job %s: %v", j.ID, err)
 			}
 		} else if next.jobView != j.jobView {
-			if err := s.saveJob(next); err != nil {
+			if err := s.saveWatchStatus(j, next); errors.Is(err, os.ErrNotExist) {
+				return
+			} else if err != nil {
 				log.Printf("job %s: save status: %v", j.ID, err)
 			} else {
 				j = next
@@ -65,6 +73,21 @@ func (s *service) watch(j job) {
 	}
 }
 
+func (s *service) saveWatchStatus(previous, next job) error {
+	if previous.Status == "awaiting_submission" {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		current, err := s.loadJob(previous.ID)
+		if err != nil {
+			return err
+		}
+		if current.Generation != previous.Generation {
+			return os.ErrNotExist
+		}
+	}
+	return s.saveJob(next)
+}
+
 func wait(ctx context.Context, delay time.Duration) bool {
 	timer := time.NewTimer(delay)
 	defer timer.Stop()
@@ -80,19 +103,27 @@ func (s *service) poll(j *job) error {
 	if j.TelaID == "" {
 		return errors.New("missing Tela job ID")
 	}
-	if _, err := os.Stat(filepath.Join(s.jobDir(j.ID), "artifact.mp4")); err == nil {
-		// A previous attempt may have saved the artifact before saving job.json.
-		if result, _, err := s.telaStatus(j.TelaID); err == nil && result.Status == "completed" {
-			j.ElapsedS = result.ElapsedS
+	if !j.DirectArtifact {
+		if _, err := os.Stat(filepath.Join(s.jobDir(j.ID), "artifact.mp4")); err == nil {
+			// A previous attempt may have saved the artifact before saving job.json.
+			if result, _, err := s.telaStatus(j.TelaID); err == nil && result.Status == "completed" {
+				j.ElapsedS = result.ElapsedS
+			}
+			complete(j)
+			return nil
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return err
 		}
-		complete(j)
-		return nil
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return err
 	}
 	result, found, err := s.telaStatus(j.TelaID)
 	if err != nil {
 		return err
+	}
+	if !found && j.Status == "awaiting_submission" {
+		return nil
+	}
+	if j.DirectArtifact && (!found || result.ID != j.TelaID) {
+		return errors.New("Tela job status is unavailable")
 	}
 	if !found {
 		j.Status = "failed"
@@ -107,6 +138,13 @@ func (s *service) poll(j *job) error {
 		j.Error = result.Error.Message
 		j.ElapsedS = result.ElapsedS
 	case "completed":
+		j.ElapsedS = result.ElapsedS
+		if j.DirectArtifact {
+			// Only the GPU host serves this artifact. The watcher keeps its path.
+			j.NativeArtifact = "/v1/videos/" + j.TelaID + "/content"
+			complete(j)
+			return nil
+		}
 		found, err := s.saveArtifact(j.ID, j.TelaID)
 		if err != nil {
 			return err
@@ -114,10 +152,8 @@ func (s *service) poll(j *job) error {
 		if !found {
 			j.Status = "failed"
 			j.Error = "Tela artifact no longer exists"
-			j.ElapsedS = result.ElapsedS
 			return nil
 		}
-		j.ElapsedS = result.ElapsedS
 		complete(j)
 	default:
 		return errors.New("unrecognized Tela job status")
