@@ -27,16 +27,15 @@ import (
 const defaultWorkspace = ".tela-orcehstrator"
 
 type service struct {
-	directVideoArtifact bool
-	telaKey             string
-	root                string
-	key                 [32]byte
-	telaURL             string
-	tela                *http.Client
-	download            *http.Client
-	callback            *http.Client
-	ctx                 context.Context
-	mu                  sync.Mutex
+	telaKey  string
+	root     string
+	key      [32]byte
+	telaURL  string
+	tela     *http.Client
+	download *http.Client
+	callback *http.Client
+	ctx      context.Context
+	mu       sync.Mutex
 }
 
 func main() {
@@ -67,10 +66,6 @@ func run() error {
 	s, err := newService(ctx, workspace, key, baseURL)
 	if err != nil {
 		return err
-	}
-	s.directVideoArtifact = os.Getenv("TELA_ORCHESTRATOR_DIRECT_VIDEO_ARTIFACT") == "1"
-	if s.directVideoArtifact {
-		s.telaKey = key
 	}
 	lock, err := os.OpenFile(filepath.Join(s.root, ".lock"), os.O_CREATE|os.O_RDWR, 0600)
 	if err != nil {
@@ -118,7 +113,7 @@ func newService(ctx context.Context, root, key, telaURL string) (*service, error
 		}
 	}
 	return &service{
-		root: root, key: sha256.Sum256([]byte("Bearer " + key)), ctx: ctx, telaURL: telaURL,
+		root: root, key: sha256.Sum256([]byte("Bearer " + key)), telaKey: key, ctx: ctx, telaURL: telaURL,
 		tela:     &http.Client{Transport: &http.Transport{}, Timeout: 5 * time.Minute, CheckRedirect: noRedirect},
 		download: publicClient(2*time.Minute, true),
 		callback: publicClient(10*time.Second, false),
@@ -130,24 +125,13 @@ func (s *service) routes() http.Handler {
 	native, _ := url.Parse(s.telaURL)
 	proxy := httputil.NewSingleHostReverseProxy(native)
 	proxy.Transport = s.tela.Transport
-	direct := func(w http.ResponseWriter, r *http.Request) {
-		if !s.directVideoArtifact {
-			http.NotFound(w, r)
-			return
-		}
-		proxy.ServeHTTP(w, r)
-	}
-	mux.HandleFunc("POST /v1/videos", direct)
-	mux.HandleFunc("GET /v1/videos/{id}/content", direct)
+	mux.Handle("POST /v1/videos", proxy)
+	mux.Handle("GET /v1/videos/{id}/content", proxy)
 	mux.HandleFunc("POST /files", s.upload)
 	mux.HandleFunc("DELETE /files/{id}", s.deleteFile)
 	mux.HandleFunc("POST /jobs", s.createJob)
 	mux.HandleFunc("POST /jobs/watch", s.registerVideoWatch)
 	mux.HandleFunc("GET /internal/native-auth", func(w http.ResponseWriter, _ *http.Request) {
-		if !s.directVideoArtifact {
-			w.WriteHeader(http.StatusForbidden)
-			return
-		}
 		w.WriteHeader(http.StatusNoContent)
 	})
 	mux.HandleFunc("GET /jobs/{id}", s.getJob)

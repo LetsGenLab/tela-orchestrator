@@ -38,12 +38,12 @@ Weights are stored under `/workspace/tela-ref2va/models` and reused when provisi
 
 ## Direct Machine video on the existing Orchestrator address
 
-Update Orchestrator and set `TELA_ORCHESTRATOR_DIRECT_VIDEO_ARTIFACT=1` on
-the staging GPU host. Keep its existing public address, Bearer key and local
-Tela listener. The Orchestrator forwards `POST /v1/videos` and
+Update Orchestrator on the staging GPU host. Keep its existing public
+address, Bearer key and local Tela listener. The Orchestrator forwards `POST /v1/videos` and
 `GET /v1/videos/{id}/content` to stock Tela as streams. Its job watcher
 records the terminal state and notifies Lets Gen without downloading a copy.
 
-Deploy the staging Machine Worker before enabling direct mode on the host.
-When rolling back, wait for direct jobs to settle before turning off the
-setting so their content routes remain available for archive.
+The staging Machine Worker uses these routes when it finds direct video
+support on the host. Existing clients can continue to submit to `POST /jobs`.
+Let direct jobs settle before rolling back to a binary that lacks their
+content routes.

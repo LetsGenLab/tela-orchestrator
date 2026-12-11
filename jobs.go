@@ -107,10 +107,6 @@ const renderParams = " prompt model negative_prompt prompt_neg size width height
 var dispatchIDPattern = regexp.MustCompile(`^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$`)
 
 func (s *service) registerVideoWatch(w http.ResponseWriter, r *http.Request) {
-	if !s.directVideoArtifact {
-		fail(w, http.StatusNotFound, "direct video jobs are unavailable")
-		return
-	}
 	var req struct {
 		ID       string `json:"job_id"`
 		NativeID string `json:"native_id"`
@@ -179,13 +175,8 @@ func (s *service) createJob(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, "type must be image or video")
 		return
 	}
-	callback, err := httpURL(req.Callback)
-	if err != nil {
+	if _, err := httpURL(req.Callback); err != nil {
 		fail(w, 400, "callback_url must be a public HTTP(S) URL")
-		return
-	}
-	if s.directVideoArtifact && req.Type == "video" && callback.Query().Get("machine") == "1" {
-		fail(w, http.StatusConflict, "Machine video requires direct submission")
 		return
 	}
 	if len(req.Inputs) > 16 {
@@ -217,7 +208,7 @@ func (s *service) createJob(w http.ResponseWriter, r *http.Request) {
 	}
 	dir := s.jobDir(j.ID)
 	s.mu.Lock()
-	err = os.Mkdir(dir, 0700)
+	err := os.Mkdir(dir, 0700)
 	if errors.Is(err, os.ErrExist) {
 		existing, readErr := s.loadJob(j.ID)
 		s.mu.Unlock()
@@ -455,7 +446,7 @@ func (s *service) telaHTTP(ctx context.Context, method, path string, body []byte
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	if s.telaKey != "" {
+	if s.telaKey != "" && strings.HasPrefix(path, "/v1/") {
 		req.Header.Set("Authorization", "Bearer "+s.telaKey)
 	}
 	return s.tela.Do(req)
