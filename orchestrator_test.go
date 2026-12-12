@@ -88,7 +88,34 @@ func TestJobLifecycle(t *testing.T) {
 		switch r.Method + " " + r.URL.Path {
 		case "POST /v1/videos":
 			videoSubmissions.Add(1)
-			checkTelaForm(t, r, []string{"upload bytes", "download bytes"}, false)
+			if videoSubmissions.Load() == 1 {
+				checkTelaForm(t, r, []string{"upload bytes", "download bytes"}, false)
+			} else if err := r.ParseMultipartForm(1 << 20); err != nil {
+				t.Errorf("expected frame multipart: %v", err)
+			} else {
+				defer r.MultipartForm.RemoveAll()
+				if len(r.MultipartForm.File["refs"]) != 0 || r.FormValue("model") != "" {
+					t.Errorf("keyframes must be sent as named parts without overriding the server model: %+v", r.MultipartForm)
+				}
+				for field, expected := range map[string]string{"first_frame": "upload bytes", "last_frame": "download bytes"} {
+					if field == "last_frame" && videoSubmissions.Load() == 2 {
+						if len(r.MultipartForm.File[field]) != 0 {
+							t.Error("first-only job unexpectedly has a last frame")
+						}
+						continue
+					}
+					f, _, err := r.FormFile(field)
+					if err != nil {
+						t.Error(err)
+						continue
+					}
+					data, err := io.ReadAll(f)
+					f.Close()
+					if err != nil || string(data) != expected {
+						t.Errorf("%s = %q (%v)", field, data, err)
+					}
+				}
+			}
 			respond(w, 202, map[string]string{"id": "vid_test"})
 		case "GET /v1/videos/vid_test":
 			respond(w, 200, map[string]any{"id": "vid_test", "status": "completed", "elapsed_s": 12.345})
@@ -194,12 +221,29 @@ func TestJobLifecycle(t *testing.T) {
 	for _, tc := range []struct {
 		id, kind, mime, artifact string
 		inputs                   []string
+		first, last              string
 	}{
-		{"video", "", "video/mp4", "MP4 fixture", []string{file["file_id"], outbound.URL + "/guide.mp4"}},
-		{"image", "image", "image/png", string(png), nil},
-		{"image_edit", "image", "image/png", string(png), []string{file["file_id"]}},
+		{"video", "", "video/mp4", "MP4 fixture", []string{file["file_id"], outbound.URL + "/guide.mp4"}, "", ""},
+		{"first_only", "", "video/mp4", "MP4 fixture", nil, file["file_id"], ""},
+		{"first_last", "", "video/mp4", "MP4 fixture", nil, file["file_id"], outbound.URL + "/guide.mp4"},
+		{"image", "image", "image/png", string(png), nil, "", ""},
+		{"image_edit", "image", "image/png", string(png), []string{file["file_id"]}, "", ""},
 	} {
 		jobBody := makeJob(tc.id, tc.kind, tc.inputs)
+		if tc.first != "" {
+			var frameJob map[string]any
+			if err := json.Unmarshal([]byte(jobBody), &frameJob); err != nil {
+				t.Fatal(err)
+			}
+			frameJob["first_frame"] = tc.first
+			frameJob["last_frame"] = tc.last
+			frameJob["params"] = map[string]string{"prompt": "Test"}
+			body, err := json.Marshal(frameJob)
+			if err != nil {
+				t.Fatal(err)
+			}
+			jobBody = string(body)
+		}
 		jobPath := "/jobs/" + tc.id
 		request("POST", "/jobs", "application/json", jobBody, key, 202)
 		request("POST", "/jobs", "application/json", jobBody, key, 200)
@@ -218,7 +262,7 @@ func TestJobLifecycle(t *testing.T) {
 			t.Fatalf("invalid completed job: %+v (%v)", view, err)
 		}
 		wantElapsed := 11.85
-		if tc.id == "video" {
+		if tc.mime == "video/mp4" {
 			wantElapsed = 12.345
 		}
 		if view.ElapsedS == nil || *view.ElapsedS != wantElapsed {
@@ -236,8 +280,8 @@ func TestJobLifecycle(t *testing.T) {
 		request("GET", jobPath, "", "", key, 404)
 	}
 	request("DELETE", "/files/"+file["file_id"], "", "", key, 204)
-	if videoSubmissions.Load() != 1 || videoDeletes.Load() != 1 {
-		t.Fatalf("expected one video submission and deletion; got %d and %d", videoSubmissions.Load(), videoDeletes.Load())
+	if videoSubmissions.Load() != 3 || videoDeletes.Load() != 3 {
+		t.Fatalf("expected three video submissions and deletions; got %d and %d", videoSubmissions.Load(), videoDeletes.Load())
 	}
 }
 
