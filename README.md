@@ -66,6 +66,20 @@ Send a job with a unique `job_id`, a public `callback_url`, and a `params` objec
 }
 ```
 
+Video jobs accept `params.options` as an ordered array of Tela `key=value` strings. Orchestrator forwards a JSON array or one multipart field named `options` per entry. Tela validates the options. Setting `params.latent_upscaler` appends `latent-upscaler=<value>` after any explicit options.
+
+For SelfLift with Tela v0.5.21, use the following `params` with the model installed under `latent_upscale_models/`. The base size is 384×672 and the output is 768×1344. The two stages use three steps and one step, so set `steps` to 4.
+
+```json
+{
+  "prompt": "Ocean waves at golden hour",
+  "size": "384x672",
+  "frames": 124,
+  "steps": 4,
+  "options": ["latent-upscaler=minimax_h3_latent_upscaler_3d_conv_v1_bf16.safetensors:3+1:size=768x1344"]
+}
+```
+
 For native video keyframes, set `first_frame` and optionally `last_frame` on the job object. Each field accepts an uploaded file ID or a public HTTP(S) image URL. Leave `inputs` empty for these jobs. Tela uses the server’s configured checkpoint and sampler. Orchestrator resolves the files using the regular upload and download limits, then forwards them as named multipart parts to Tela v0.5.19's `POST /v1/videos`. The job uses the same status, artifact, callback, and cleanup API.
 
 The service checks active video jobs against local Tela once per second between responses. Image jobs run in the background through Tela's synchronous image API. When a job reaches a terminal state, the service sends a JSON POST to `callback_url` with `{"job_id":"video_123"}`. Return a 2xx response to acknowledge delivery. Failed deliveries and acknowledgements containing `{"status":"pending"}` are retried every 30 seconds, up to three retries after the initial attempt. The attempt count is saved with the job and survives restarts. Callbacks can be delivered more than once. The Bearer token is also used for local Tela requests. Callback requests use their own URL and carry no inbound Authorization header.

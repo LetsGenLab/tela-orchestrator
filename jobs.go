@@ -157,6 +157,34 @@ func (s *service) registerVideoWatch(w http.ResponseWriter, r *http.Request) {
 	respond(w, http.StatusAccepted, j.jobView)
 }
 
+// Tela validates option names and values. Preserve their order on both transports.
+func normalizeVideoOptions(params map[string]json.RawMessage) error {
+	var options []any
+	if raw, ok := params["options"]; ok {
+		if err := json.Unmarshal(raw, &options); err != nil || options == nil {
+			return errors.New("params.options must be an array of strings")
+		}
+		for _, option := range options {
+			if _, ok := option.(string); !ok {
+				return errors.New("params.options must be an array of strings")
+			}
+		}
+	}
+	if raw, ok := params["latent_upscaler"]; ok {
+		var value *string
+		if err := json.Unmarshal(raw, &value); err != nil || value == nil {
+			return errors.New("params.latent_upscaler must be a string")
+		}
+		encoded, err := json.Marshal(append(options, "latent-upscaler="+*value))
+		if err != nil {
+			return err
+		}
+		params["options"] = encoded
+		delete(params, "latent_upscaler")
+	}
+	return nil
+}
+
 func (s *service) createJob(w http.ResponseWriter, r *http.Request) {
 	r.Body = http.MaxBytesReader(w, r.Body, 64<<10)
 	decoder := json.NewDecoder(r.Body)
@@ -198,7 +226,16 @@ func (s *service) createJob(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, "params.prompt is required")
 		return
 	}
+	if req.Type == "video" {
+		if err := normalizeVideoOptions(req.Params); err != nil {
+			fail(w, 400, err.Error())
+			return
+		}
+	}
 	for key := range req.Params {
+		if req.Type == "video" && key == "options" {
+			continue
+		}
 		if key == "" || strings.ContainsRune(key, ' ') || !strings.Contains(renderParams, " "+key+" ") {
 			fail(w, 400, "unsupported Tela parameter: "+key)
 			return

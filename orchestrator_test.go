@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -80,6 +81,8 @@ func TestWorkspaceLockIsExclusive(t *testing.T) {
 }
 
 func TestJobLifecycle(t *testing.T) {
+	const missing = "latent_upscaler 'missing_test.safetensors' not found"
+	const option = "latent-upscaler=missing_test.safetensors:3+1:size=768x1344"
 	var videoSubmissions atomic.Int32
 	var videoArtifactReads atomic.Int32
 	var videoDeletes atomic.Int32
@@ -87,6 +90,18 @@ func TestJobLifecycle(t *testing.T) {
 	tela := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.Method + " " + r.URL.Path {
 		case "POST /v1/videos":
+			if strings.HasPrefix(r.Header.Get("Content-Type"), "application/json") {
+				var params struct {
+					Options []string
+					Size    string
+					Steps   int
+				}
+				if err := json.NewDecoder(r.Body).Decode(&params); err != nil || !slices.Equal(params.Options, []string{option}) || params.Size != "384x672" || params.Steps != 4 {
+					t.Errorf("unexpected JSON options: %+v (%v)", params, err)
+				}
+				respond(w, 400, map[string]any{"error": map[string]string{"message": missing}})
+				return
+			}
 			videoSubmissions.Add(1)
 			if videoSubmissions.Load() == 1 {
 				checkTelaForm(t, r, []string{"upload bytes", "download bytes"}, false)
@@ -94,6 +109,9 @@ func TestJobLifecycle(t *testing.T) {
 				t.Errorf("expected frame multipart: %v", err)
 			} else {
 				defer r.MultipartForm.RemoveAll()
+				if !slices.Equal(r.MultipartForm.Value["options"], []string{"a=1", "b=2", "latent-upscaler=test.safetensors:3+1:size=768x1344"}) || r.MultipartForm.Value["latent_upscaler"] != nil {
+					t.Errorf("unexpected multipart options: %v", r.MultipartForm.Value)
+				}
 				if len(r.MultipartForm.File["refs"]) != 0 || r.FormValue("model") != "" {
 					t.Errorf("keyframes must be sent as named parts without overriding the server model: %+v", r.MultipartForm)
 				}
@@ -237,7 +255,10 @@ func TestJobLifecycle(t *testing.T) {
 			}
 			frameJob["first_frame"] = tc.first
 			frameJob["last_frame"] = tc.last
-			frameJob["params"] = map[string]string{"prompt": "Test"}
+			frameJob["params"] = map[string]any{
+				"prompt": "Test", "options": []string{"a=1", "b=2"},
+				"latent_upscaler": "test.safetensors:3+1:size=768x1344",
+			}
 			body, err := json.Marshal(frameJob)
 			if err != nil {
 				t.Fatal(err)
@@ -278,6 +299,19 @@ func TestJobLifecycle(t *testing.T) {
 		request("DELETE", jobPath, "", "", key, 204)
 		request("DELETE", jobPath, "", "", key, 204)
 		request("GET", jobPath, "", "", key, 404)
+	}
+	const prefix = `{"job_id":"missing","callback_url":"`
+	body := prefix + outbound.URL + `/callback","params":{"prompt":"test","size":"384x672","steps":4,"options":["` + option + `"]}}`
+	request("POST", "/jobs", "application/json", strings.Replace(body, `["`+option+`"]`, `[null]`, 1), key, 400)
+	failed := request("POST", "/jobs", "application/json", body, key, 202)
+	var result jobView
+	if json.Unmarshal(failed.Body.Bytes(), &result) != nil || result.Status != "failed" || result.Error != missing {
+		t.Fatalf("expected Tela rejection, got %s", failed.Body)
+	}
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("missing failure callback")
 	}
 	request("DELETE", "/files/"+file["file_id"], "", "", key, 204)
 	if videoSubmissions.Load() != 3 || videoDeletes.Load() != 3 {
